@@ -364,6 +364,12 @@
   display: inline-block;
   margin-right: 2.25rem;
   color: var(--text, #e5e5e5);
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.tick-item:hover {
+  color: var(--amber, #f59e0b);
 }
 
 .tick-sym {
@@ -376,9 +382,30 @@
   font-weight: 700;
 }
 
+.tick-neutral {
+  color: var(--muted, #8a8a8a);
+  font-weight: 700;
+}
+
 .tick-up {
   color: var(--red, #ef4444);
   font-weight: 700;
+}
+
+.ticker-status {
+  padding: 0 1.25rem;
+  font-size: 0.72rem;
+  color: var(--muted, #8a8a8a);
+}
+
+.tick-link {
+  color: var(--green, #22c55e);
+  text-decoration: none;
+  font-weight: 700;
+}
+
+.tick-link:hover {
+  color: var(--amber, #f59e0b);
 }
 
 @keyframes marquee {

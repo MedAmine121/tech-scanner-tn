@@ -428,9 +428,27 @@
   font-weight: 700;
 }
 
+.tape-item-link {
+  text-decoration: none;
+}
+
+.tape-item-link:hover .tape-item-title {
+  color: var(--amber, #f59e0b);
+}
+
 .tape-item-title {
   color: var(--text-bright, #ffffff);
   font-size: 0.82rem;
+  transition: color 0.15s ease;
+}
+
+.term-status-box {
+  border: 1px solid var(--border, #262626);
+  background: var(--surface, #111111);
+  color: var(--muted, #8a8a8a);
+  padding: 1.15rem 1rem;
+  font-size: 0.76rem;
+  text-align: center;
 }
 
 .atl-badge {
@@ -453,6 +471,14 @@
   border: 1px solid var(--border, #262626);
   padding: 0.18rem 0.45rem;
   background: #0d0d0d;
+  color: var(--text, #e5e5e5);
+  text-decoration: none;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.offer-chip:hover {
+  border-color: var(--amber, #f59e0b);
+  color: var(--amber, #f59e0b);
 }
 
 .offer-chip.low {

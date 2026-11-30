@@ -21,6 +21,7 @@
               [ngModel]="heroSearchQuery()"
               (ngModelChange)="heroSearchQuery.set($event)"
               name="heroSearch"
+              placeholder="Search SKU, model, or brand (e.g. RTX 4060, IdeaPad, 82RK009CFE)..."
               aria-label="Search tech products"
             />
             <button type="submit">EXEC_SCAN</button>
@@ -35,26 +36,49 @@
         </div>
 
         <div class="metrics-grid">
-          <div class="metric-cell">
-            <span class="m-label">Daily Scanned SKUs</span>
-            <span class="m-val">45,000+</span>
-            <span class="m-sub">● SYNC ACTIVE</span>
-          </div>
-          <div class="metric-cell">
-            <span class="m-label">Retail Exchanges</span>
-            <span class="m-val">3 STORES</span>
-            <span class="m-sub">MYTEK · TNET · SPACE</span>
-          </div>
-          <div class="metric-cell">
-            <span class="m-label">Telecom ISPs</span>
-            <span class="m-val">4 CARRIERS</span>
-            <span class="m-sub">TOPNET · TT · ORG · OOR</span>
-          </div>
-          <div class="metric-cell">
-            <span class="m-label">Avg. Spread Saved</span>
-            <span class="m-val">18.4%</span>
-            <span class="m-sub">▼ BELOW MAX ASK</span>
-          </div>
+          @if (marketOverview(); as overview) {
+            <div class="metric-cell">
+              <span class="m-label">Monitored Products</span>
+              <span class="m-val">{{ overview.totalCanonicalProducts | number }}</span>
+              <span class="m-sub">● {{ overview.totalListingsTracked | number }} ACTIVE OFFERS</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Retail Exchanges</span>
+              <span class="m-val">{{ overview.retailerStats.length }} STORES</span>
+              <span class="m-sub">{{ retailerCodesLabel() }}</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Telecom ISPs</span>
+              <span class="m-val">{{ ispProviderCount() }} CARRIERS</span>
+              <span class="m-sub">{{ productBll.ispPlans().length }} TRACKED PLANS</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">All-Time Low Deals</span>
+              <span class="m-val">{{ overview.productsAtAllTimeLow | number }}</span>
+              <span class="m-sub">{{ overview.priceChangesRecordedLast24h | number }} UPDATES (24H)</span>
+            </div>
+          } @else {
+            <div class="metric-cell">
+              <span class="m-label">Monitored Products</span>
+              <span class="m-val">--</span>
+              <span class="m-sub">● SYNCING TELEMETRY...</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Retail Exchanges</span>
+              <span class="m-val">--</span>
+              <span class="m-sub">MYTEK · TUNISIANET · SPACENET</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Telecom ISPs</span>
+              <span class="m-val">{{ ispProviderCount() }} CARRIERS</span>
+              <span class="m-sub">{{ productBll.ispPlans().length }} TRACKED PLANS</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">All-Time Low Deals</span>
+              <span class="m-val">--</span>
+              <span class="m-sub">LOADING HISTORY...</span>
+            </div>
+          }
         </div>
       </div>
     </div>
@@ -66,57 +90,67 @@
       <div class="sec-bar">
         <span class="sec-title">01 // LIVE ARBITRAGE SPREADS (TND)</span>
         <div class="filter-tabs">
-          <button type="button" (click)="setCategoryTab('all')" [class.active]="activeCategoryTab() === 'all'" class="tab-term">
-            [ALL]
+          <button type="button" (click)="setDealTab('all')" [class.active]="activeDealTab() === 'all'" class="tab-term">
+            [ALL_DEALS]
           </button>
-          <button type="button" (click)="setCategoryTab('laptops')" [class.active]="activeCategoryTab() === 'laptops'" class="tab-term">
-            [LAPTOPS]
+          <button type="button" (click)="setDealTab('multi-store')" [class.active]="activeDealTab() === 'multi-store'" class="tab-term">
+            [MULTI-STORE]
           </button>
-          <button type="button" (click)="setCategoryTab('components')" [class.active]="activeCategoryTab() === 'components'" class="tab-term">
-            [GPUS_&_HW]
-          </button>
-          <button type="button" (click)="setCategoryTab('peripherals')" [class.active]="activeCategoryTab() === 'peripherals'" class="tab-term">
-            [MONITORS]
+          <button type="button" (click)="setDealTab('all-time-low')" [class.active]="activeDealTab() === 'all-time-low'" class="tab-term">
+            [ALL-TIME_LOW]
           </button>
         </div>
       </div>
 
-      <div class="book-grid">
-        @for (deal of filteredDeals(); track deal.id) {
-          <article class="book-card">
-            <div class="book-head">
-              <span class="book-sku">{{ deal.skuCode }}</span>
-              <span class="book-delta">SAVE {{ deal.savings }} TND</span>
-            </div>
-            <div class="book-name">{{ deal.title }}</div>
-            <div class="book-best">
-              <span class="book-price">{{ deal.bestPrice | number:'1.0-2' }} TND</span>
-              <span class="book-winner">LOW: {{ deal.bestStore | uppercase }}</span>
-            </div>
-            <table class="order-table">
-              <thead>
-                <tr>
-                  <th>Exchange</th>
-                  <th>Status</th>
-                  <th>Ask (TND)</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (p of deal.prices; track p.store) {
-                  <tr [class.bid-best]="p.isBest" [class.ask-high]="!p.isBest && p.price - deal.bestPrice > 150">
-                    <td>{{ p.store }}</td>
-                    <td>{{ p.isBest ? 'LOWEST' : '+' + (p.price - deal.bestPrice) }}</td>
-                    <td>{{ p.price | number:'1.0-2' }}</td>
-                  </tr>
+      @if (productBll.loadingFeaturedDeals()) {
+        <div class="term-status-box">SCANNING LIVE ORDER BOOKS ACROSS RETAILERS...</div>
+      } @else if (filteredDeals().length === 0) {
+        <div class="term-status-box">
+          NO MATCHING DEALS IN THIS VIEW YET ·
+          <a [routerLink]="['/products']" class="sec-link">[ OPEN FULL SCANNER → ]</a>
+        </div>
+      } @else {
+        <div class="book-grid">
+          @for (deal of filteredDeals(); track deal.id) {
+            <article class="book-card">
+              <div class="book-head">
+                <span class="book-sku">{{ deal.normalizedSku || deal.brandName || ('SKU-' + deal.id) }}</span>
+                <span class="book-delta">{{ getDealBadgeText(deal) }}</span>
+              </div>
+              <div class="book-name">{{ deal.title }}</div>
+              <div class="book-best">
+                <span class="book-price">{{ deal.cheapestPrice | number:'1.3-3' }} TND</span>
+                @if (deal.cheapestRetailerName) {
+                  <span class="book-winner">LOW: {{ deal.cheapestRetailerName | uppercase }}</span>
                 }
-              </tbody>
-            </table>
-            <div class="book-foot">
-              <a [routerLink]="['/products']" class="btn-full">[ TRACK PRICE DROPS ]</a>
-            </div>
-          </article>
-        }
-      </div>
+              </div>
+              <table class="order-table">
+                <thead>
+                  <tr>
+                    <th>Exchange</th>
+                    <th>Status</th>
+                    <th>Ask (TND)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (p of deal.offers; track p.listingId) {
+                    <tr [class.bid-best]="p.isCheapest" [class.ask-high]="!p.isCheapest && p.differenceVsCheapest > 150">
+                      <td>{{ p.retailerName }}</td>
+                      <td>{{ getOfferDeltaText(p) }}</td>
+                      <td>{{ p.finalPrice | number:'1.3-3' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+              <div class="book-foot">
+                <a [routerLink]="['/products']" [queryParams]="{ q: deal.normalizedSku || deal.title }" class="btn-full">
+                  [ INSPECT IN SCANNER → ]
+                </a>
+              </div>
+            </article>
+          }
+        </div>
+      }
     </div>
   </section>
 
@@ -128,51 +162,73 @@
         <a [routerLink]="['/products']" class="sec-link">[ VIEW FULL PRODUCT CATALOG → ]</a>
       </div>
 
-      <table class="tape-table">
-        <thead>
-          <tr>
-            <th>Brand / Category / Item</th>
-            <th>Store Offers (3)</th>
-            <th>90D Spark</th>
-            <th>Min / Max Spread</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (item of canonicalTapePreview(); track item.id) {
+      @if (productBll.loadingPriceDrops() && canonicalTapeItems().length === 0) {
+        <div class="term-status-box">LOADING CANONICAL PRICE TAPE...</div>
+      } @else if (canonicalTapeItems().length === 0) {
+        <div class="term-status-box">NO CANONICAL PRODUCTS INDEXED YET // SCRAPER SYNC PENDING</div>
+      } @else {
+        <table class="tape-table">
+          <thead>
             <tr>
-              <td>
-                <div class="tape-tags">
-                  <span class="tape-brand">[{{ item.brand }} · {{ item.category }}]</span>
-                  @if (item.isAllTimeLow) {
-                    <span class="atl-badge">ALL-TIME LOW</span>
-                  }
-                </div>
-                <strong class="tape-item-title">{{ item.title }}</strong>
-              </td>
-              <td>
-                <div class="offer-inline">
-                  @for (o of item.offers; track o.store) {
-                    <span class="offer-chip" [class.low]="o.isLowest">
-                      {{ o.store }} {{ o.price | number:'1.0-0' }}@if (o.discountLabel) { ({{ o.discountLabel }})}
-                    </span>
-                  }
-                </div>
-              </td>
-              <td>
-                <svg width="96" height="24" viewBox="0 0 96 24" fill="none">
-                  <polyline [attr.points]="item.sparklinePoints" stroke="#22c55e" stroke-width="2" />
-                </svg>
-              </td>
-              <td>
-                <strong class="tape-low-price">{{ item.cheapestPrice | number:'1.0-0' }} TND</strong>
-                <div class="tape-spread-meta">
-                  HIGH: {{ item.highestPrice | number:'1.0-0' }} · SAVE {{ item.savingsAmount }}
-                </div>
-              </td>
+              <th>Brand / Category / Item</th>
+              <th>Store Offers</th>
+              <th>90D Spark</th>
+              <th>Min / Max Spread</th>
             </tr>
-          }
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            @for (item of canonicalTapeItems(); track item.id) {
+              <tr>
+                <td>
+                  <div class="tape-tags">
+                    <span class="tape-brand">[{{ item.brandName || 'HARDWARE' }} · {{ item.categoryName || item.normalizedSku || 'SKU' }}]</span>
+                    @if (item.isAtHistoricalLow) {
+                      <span class="atl-badge">ALL-TIME LOW</span>
+                    }
+                  </div>
+                  <a
+                    [routerLink]="['/products']"
+                    [queryParams]="{ q: item.normalizedSku || item.title }"
+                    class="tape-item-link"
+                  >
+                    <strong class="tape-item-title">{{ item.title }}</strong>
+                  </a>
+                </td>
+                <td>
+                  <div class="offer-inline">
+                    @for (o of item.offers; track o.listingId) {
+                      <a
+                        [href]="o.productUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="offer-chip"
+                        [class.low]="o.isCheapest"
+                      >
+                        {{ o.retailerName }} {{ o.finalPrice | number:'1.3-3' }}@if (o.discountPercentage > 0) { (-{{ o.discountPercentage | number:'1.0-0' }}%)}
+                      </a>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <svg width="96" height="24" viewBox="0 0 96 24" fill="none" aria-label="90-day price trend">
+                    <polyline [attr.points]="getSparklinePoints(item.id)" stroke="#22c55e" stroke-width="2" />
+                  </svg>
+                </td>
+                <td>
+                  <strong class="tape-low-price">{{ item.cheapestPrice | number:'1.3-3' }} TND</strong>
+                  <div class="tape-spread-meta">
+                    @if (item.maxSavingsAmount > 0) {
+                      HIGH: {{ item.highestPrice | number:'1.3-3' }} · SAVE {{ item.maxSavingsAmount | number:'1.0-0' }}
+                    } @else {
+                      LOW: {{ item.historicalLowPrice | number:'1.3-3' }} TND
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
     </div>
   </section>
 
@@ -181,29 +237,42 @@
     <div class="term-container">
       <div class="sec-bar">
         <span class="sec-title">03 // ISP TELECOM MATRIX</span>
-        <span class="sec-meta">FTTH / VDSL / 4G LTE · TOPNET · TT · ORANGE · OOREDOO</span>
+        <span class="sec-meta">{{ ispProviderNamesLabel() }}</span>
       </div>
 
-      <div class="isp-grid">
-        @for (plan of ispPlans(); track plan.planName) {
-          <div class="isp-cell" [class.featured]="plan.featured">
-            <span class="isp-tag">
-              @if (plan.featured) { ★ MOST POPULAR · }{{ plan.provider }}
-            </span>
-            <div class="isp-title">{{ plan.planName }}</div>
-            <div class="isp-spec">{{ plan.speed }} · {{ plan.type }}</div>
-            <div class="isp-cost">{{ plan.price | number:'1.2-2' }} <small>TND/MO</small></div>
-            <ul class="isp-feats">
-              <li>+ Official portal rate sync</li>
-              <li>+ Unlimited monthly traffic</li>
-              <li>+ Wi-Fi CPE included</li>
-            </ul>
-            <a [routerLink]="['/signup']" [class]="plan.featured ? 'btn-amber btn-isp' : 'btn-term btn-isp'">
-              {{ plan.featured ? 'COMPARE ALL PLANS' : 'INSPECT' }}
-            </a>
-          </div>
-        }
-      </div>
+      @if (productBll.loadingIspPlans()) {
+        <div class="term-status-box">LOADING ISP TELECOM TARIFFS...</div>
+      } @else if (ispPlans().length === 0) {
+        <div class="term-status-box">NO ISP TARIFF PLANS INDEXED YET // TELECOM FEED PENDING</div>
+      } @else {
+        <div class="isp-grid">
+          @for (plan of ispPlans(); track plan.id; let idx = $index) {
+            <div class="isp-cell" [class.featured]="idx === 0">
+              <span class="isp-tag">
+                @if (idx === 0) { ★ LOWEST RATE · }{{ plan.providerName }}
+              </span>
+              <div class="isp-title">{{ plan.name }}</div>
+              <div class="isp-spec">{{ plan.speed }} {{ plan.speedUnit }}@if (plan.dataLimit) { · {{ plan.dataLimit }}}</div>
+              <div class="isp-cost">{{ plan.price | number:'1.2-2' }} <small>{{ plan.currency }}/MO</small></div>
+              @if (plan.description) {
+                <ul class="isp-feats">
+                  <li>+ {{ plan.description }}</li>
+                </ul>
+              }
+              @if (plan.providerWebsite) {
+                <a
+                  [href]="plan.providerWebsite"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  [class]="idx === 0 ? 'btn-amber btn-isp' : 'btn-term btn-isp'"
+                >
+                  INSPECT PROVIDER ↗
+                </a>
+              }
+            </div>
+          }
+        </div>
+      }
     </div>
   </section>
 
