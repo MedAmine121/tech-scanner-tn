@@ -1,18 +1,108 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { finalize } from 'rxjs';
+import { catchError, finalize, forkJoin, map, of, switchMap } from 'rxjs';
 import { ProductDALService } from '../3_DAL/product-dal.service';
+import { ProviderDALService } from '../3_DAL/provider-dal.service';
 import {
   ProductComparisonDto,
   ProductFilterRequest,
   PriceHistoryDto,
   MarketOverviewDto
 } from '../2_Models/products/product-comparison.model';
+import { IspPlanDto } from '../2_Models/providers/internet-provider.model';
+
+export interface TickerItem {
+  id: number;
+  symbol: string;
+  title: string;
+  query: string;
+  price: number;
+  retailerCode: string;
+  badgeText: string;
+  badgeType: 'down' | 'neutral';
+}
+
+export function buildSparklinePoints(
+  history: PriceHistoryDto[],
+  days: number = 90,
+  nowMs: number = Date.now()
+): string {
+  const cutoff = nowMs - days * 24 * 60 * 60 * 1000;
+  const recent = history
+    .filter(point => {
+      const ts = new Date(point.recordedAt).getTime();
+      return !Number.isNaN(ts) && ts >= cutoff && point.finalPrice > 0;
+    })
+    .sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
+
+  if (recent.length < 2) {
+    return '2,12 94,12';
+  }
+
+  const prices = recent.map(p => p.finalPrice);
+  const minPrice = Math.min(...prices);
+  const maxPrice = Math.max(...prices);
+  const span = maxPrice - minPrice;
+
+  return recent
+    .map((point, index) => {
+      const x = 2 + (index / (recent.length - 1)) * 92;
+      const y = span === 0 ? 12 : 3 + ((maxPrice - point.finalPrice) / span) * 18;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
+export function buildTickerItems(products: ProductComparisonDto[]): TickerItem[] {
+  return products
+    .filter(p => p.cheapestPrice > 0)
+    .map(product => {
+      const bestOffer = product.offers.find(o => o.isCheapest) || product.offers[0];
+      const symbolSource = product.normalizedSku?.trim() || product.title.trim();
+      const symbol = symbolSource.length > 22
+        ? `${symbolSource.slice(0, 20).trim()}..`
+        : symbolSource;
+
+      const retailerCode = (
+        bestOffer?.retailerCode ||
+        product.cheapestRetailerName ||
+        'TN'
+      ).toUpperCase();
+
+      let badgeText: string;
+      let badgeType: 'down' | 'neutral' = 'down';
+
+      if (bestOffer && bestOffer.discountPercentage > 0) {
+        const pct = bestOffer.discountPercentage.toFixed(1).replace(/\.0$/, '');
+        badgeText = `▼ -${pct}%`;
+      } else if (product.maxSavingsPercentage > 0) {
+        const pct = product.maxSavingsPercentage.toFixed(1).replace(/\.0$/, '');
+        badgeText = `▼ -${pct}% SPREAD`;
+      } else if (product.isAtHistoricalLow) {
+        badgeText = '★ ALL-TIME LOW';
+      } else {
+        badgeText = `${product.offersCount} ${product.offersCount === 1 ? 'OFFER' : 'OFFERS'}`;
+        badgeType = 'neutral';
+      }
+
+      return {
+        id: product.id,
+        symbol,
+        title: product.title,
+        query: product.normalizedSku?.trim() || product.title,
+        price: product.cheapestPrice,
+        retailerCode,
+        badgeText,
+        badgeType
+      };
+    });
+}
 
 @Injectable({
   providedIn: 'root'
 })
 export class ProductBLLService {
   private dal = inject(ProductDALService);
+  private providerDal = inject(ProviderDALService);
 
   // State signals
   readonly products = signal<ProductComparisonDto[]>([]);
@@ -27,8 +117,17 @@ export class ProductBLLService {
   readonly selectedPriceHistory = signal<PriceHistoryDto[]>([]);
   readonly loadingHistory = signal<boolean>(false);
 
-  // Market overview stats
+  // Market overview & live landing / ticker state
   readonly marketOverview = signal<MarketOverviewDto | null>(null);
+  readonly loadingMarketOverview = signal<boolean>(false);
+  readonly priceDrops = signal<ProductComparisonDto[]>([]);
+  readonly loadingPriceDrops = signal<boolean>(false);
+  readonly featuredDeals = signal<ProductComparisonDto[]>([]);
+  readonly loadingFeaturedDeals = signal<boolean>(false);
+  readonly sparklineByProductId = signal<Record<number, string>>({});
+  readonly ispPlans = signal<IspPlanDto[]>([]);
+  readonly ispProviderCount = signal<number>(0);
+  readonly loadingIspPlans = signal<boolean>(false);
 
   // Active filters
   readonly searchTerm = signal<string>('');
@@ -71,11 +170,123 @@ export class ProductBLLService {
       });
   }
 
-  loadMarketOverview(): void {
-    this.dal.getMarketOverview$().subscribe({
-      next: overview => this.marketOverview.set(overview),
-      error: err => console.warn('Could not load market overview:', err)
+  loadMarketOverview(force: boolean = false): void {
+    if (!force && (this.loadingMarketOverview() || this.marketOverview() !== null)) {
+      return;
+    }
+
+    this.loadingMarketOverview.set(true);
+    this.dal.getMarketOverview$()
+      .pipe(finalize(() => this.loadingMarketOverview.set(false)))
+      .subscribe({
+        next: overview => this.marketOverview.set(overview),
+        error: err => console.warn('Could not load market overview:', err)
+      });
+  }
+
+  loadPriceDrops(limit: number = 12, force: boolean = false): void {
+    if (!force && (this.loadingPriceDrops() || this.priceDrops().length > 0)) {
+      return;
+    }
+
+    this.loadingPriceDrops.set(true);
+    this.dal.getPriceDrops$(limit)
+      .pipe(finalize(() => this.loadingPriceDrops.set(false)))
+      .subscribe({
+        next: drops => {
+          const items = drops || [];
+          this.priceDrops.set(items);
+          this.loadSparklinesForProducts(items.slice(0, 6).map(p => p.id));
+        },
+        error: err => {
+          console.warn('Could not load price drops:', err);
+          this.priceDrops.set([]);
+        }
+      });
+  }
+
+  loadFeaturedDeals(limit: number = 12, force: boolean = false): void {
+    if (!force && (this.loadingFeaturedDeals() || this.featuredDeals().length > 0)) {
+      return;
+    }
+
+    this.loadingFeaturedDeals.set(true);
+    this.dal.getProducts$({ sortBy: 'savings', onlyInStock: true, page: 1, pageSize: limit })
+      .pipe(
+        switchMap(result => {
+          const items = result?.items || [];
+          if (items.length > 0) {
+            return of(items);
+          }
+          return this.dal.getProducts$({ sortBy: 'savings', page: 1, pageSize: limit })
+            .pipe(map(fallback => fallback?.items || []));
+        }),
+        finalize(() => this.loadingFeaturedDeals.set(false))
+      )
+      .subscribe({
+        next: items => {
+          this.featuredDeals.set(items);
+          if (this.priceDrops().length === 0) {
+            this.loadSparklinesForProducts(items.slice(0, 6).map(p => p.id));
+          }
+        },
+        error: err => {
+          console.warn('Could not load featured deals:', err);
+          this.featuredDeals.set([]);
+        }
+      });
+  }
+
+  loadIspPlans(force: boolean = false): void {
+    if (!force && (this.loadingIspPlans() || this.ispPlans().length > 0)) {
+      return;
+    }
+
+    this.loadingIspPlans.set(true);
+    this.providerDal.getAllPlans$()
+      .pipe(finalize(() => this.loadingIspPlans.set(false)))
+      .subscribe({
+        next: response => {
+          this.ispPlans.set(response?.plans || []);
+          this.ispProviderCount.set(response?.providerCount || 0);
+        },
+        error: err => {
+          console.warn('Could not load ISP plans:', err);
+          this.ispPlans.set([]);
+        }
+      });
+  }
+
+  loadSparklinesForProducts(productIds: number[]): void {
+    const existing = this.sparklineByProductId();
+    const missingIds = [...new Set(productIds)].filter(id => !(id in existing));
+    if (missingIds.length === 0) {
+      return;
+    }
+
+    forkJoin(
+      missingIds.map(id =>
+        this.dal.getPriceHistory$(id).pipe(
+          map(history => ({ id, points: buildSparklinePoints(history || []) })),
+          catchError(() => of({ id, points: '2,12 94,12' }))
+        )
+      )
+    ).subscribe(results => {
+      this.sparklineByProductId.update(current => {
+        const next = { ...current };
+        for (const item of results) {
+          next[item.id] = item.points;
+        }
+        return next;
+      });
     });
+  }
+
+  loadLandingData(): void {
+    this.loadMarketOverview();
+    this.loadPriceDrops(12);
+    this.loadFeaturedDeals(12);
+    this.loadIspPlans();
   }
 
   selectProduct(product: ProductComparisonDto): void {

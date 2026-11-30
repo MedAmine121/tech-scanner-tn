@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Hi_Trade.DAL;
+using Hi_Trade.Models.DTOs;
 
 namespace Hi_Trade.Endpoints;
 
@@ -13,21 +14,26 @@ public static class InternetProviderEndpoints
             .WithName("GetAllProviders")
             .WithDescription("Get all internet providers with their plans");
 
-        group.MapGet("/{id}", GetProviderById)
+        group.MapGet("/plans", GetAllPlans)
+            .WithName("GetAllProviderPlans")
+            .WithDescription("Get all internet plans across all providers ordered by price");
+
+        group.MapGet("/{id:int}", GetProviderById)
             .WithName("GetProviderById")
             .WithDescription("Get a specific provider with its plans");
 
-        group.MapGet("/{id}/plans", GetProviderPlans)
+        group.MapGet("/{id:int}/plans", GetProviderPlans)
             .WithName("GetProviderPlans")
             .WithDescription("Get all plans for a specific provider");
     }
 
-    private static async Task<IResult> GetAllProviders(TechScannerContext context)
+    private static async Task<IResult> GetAllProviders(TechScannerContext context, CancellationToken cancellationToken)
     {
         var providers = await context.InternetProviders
+            .AsNoTracking()
             .Include(p => p.Plans)
             .OrderBy(p => p.Name)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Results.Ok(new
         {
@@ -44,11 +50,48 @@ public static class InternetProviderEndpoints
         });
     }
 
-    private static async Task<IResult> GetProviderById(int id, TechScannerContext context)
+    private static async Task<IResult> GetAllPlans(TechScannerContext context, CancellationToken cancellationToken)
+    {
+        var providerCount = await context.InternetProviders
+            .AsNoTracking()
+            .CountAsync(cancellationToken);
+
+        var plans = await context.Plans
+            .AsNoTracking()
+            .Include(p => p.InternetProvider)
+            .OrderBy(p => p.Price)
+            .ThenByDescending(p => p.Speed)
+            .Select(p => new IspPlanDto
+            {
+                Id = p.Id,
+                InternetProviderId = p.InternetProviderId,
+                ProviderName = p.InternetProvider != null ? p.InternetProvider.Name : string.Empty,
+                ProviderWebsite = p.InternetProvider != null ? p.InternetProvider.Website : string.Empty,
+                Name = p.Name,
+                Speed = p.Speed,
+                SpeedUnit = p.SpeedUnit,
+                Price = p.Price,
+                Currency = p.Currency,
+                Description = p.Description,
+                DataLimit = p.DataLimit,
+                ScrapedAt = p.ScrapedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return Results.Ok(new IspPlansResponse
+        {
+            Count = plans.Count,
+            ProviderCount = providerCount,
+            Plans = plans
+        });
+    }
+
+    private static async Task<IResult> GetProviderById(int id, TechScannerContext context, CancellationToken cancellationToken)
     {
         var provider = await context.InternetProviders
+            .AsNoTracking()
             .Include(p => p.Plans)
-            .FirstOrDefaultAsync(p => p.Id == id);
+            .FirstOrDefaultAsync(p => p.Id == id, cancellationToken);
 
         if (provider == null)
             return Results.NotFound();
@@ -76,12 +119,13 @@ public static class InternetProviderEndpoints
         });
     }
 
-    private static async Task<IResult> GetProviderPlans(int id, TechScannerContext context)
+    private static async Task<IResult> GetProviderPlans(int id, TechScannerContext context, CancellationToken cancellationToken)
     {
         var plans = await context.Plans
+            .AsNoTracking()
             .Where(p => p.InternetProviderId == id)
             .OrderBy(p => p.Price)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         if (plans.Count == 0)
             return Results.NotFound("No plans found for this provider");

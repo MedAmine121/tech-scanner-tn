@@ -1,7 +1,8 @@
-import { Component, OnInit, inject, ChangeDetectionStrategy, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, ChangeDetectionStrategy, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RouterModule } from '@angular/router';
+import { ActivatedRoute, RouterModule } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavBarComponent } from '../../shared/nav-bar-component/nav-bar-component';
 import { FooterComponent } from '../../shared/footer-component/footer-component';
 import { ProductBLLService } from '../../../4_BLL/product-bll.service';
@@ -17,13 +18,21 @@ import { ProductComparisonDto, RetailerOfferDto } from '../../../2_Models/produc
 })
 export class ProductsListComponent implements OnInit {
   readonly bll = inject(ProductBLLService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly searchInput = signal<string>('');
   readonly minPriceInput = signal<number | null>(null);
   readonly maxPriceInput = signal<number | null>(null);
 
   ngOnInit(): void {
-    this.bll.loadProducts(1);
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(params => {
+        const query = params.get('q')?.trim() ?? '';
+        this.searchInput.set(query);
+        this.bll.setSearch(query);
+      });
     this.bll.loadMarketOverview();
   }
 

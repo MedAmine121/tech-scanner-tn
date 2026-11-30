@@ -22,10 +22,10 @@
         <span>[02] LISTINGS</span>
         <span class="badge-mini">LIVE</span>
       </a>
-      <a href="#isp-plans" class="nav-item">
+      <a [routerLink]="['/']" fragment="isp-plans" class="nav-item">
         <span>[03] ISP_FEED</span>
       </a>
-      <a href="#features" class="nav-item">
+      <a [routerLink]="['/']" fragment="features" class="nav-item">
         <span>[04] MODULES</span>
       </a>
     </nav>
@@ -107,8 +107,8 @@
       <nav class="mobile-links">
         <a [routerLink]="['/']" (click)="toggleMenu()" class="mobile-item">[01] OVERVIEW</a>
         <a [routerLink]="['/products']" (click)="toggleMenu()" class="mobile-item">[02] LISTINGS</a>
-        <a href="#isp-plans" (click)="toggleMenu()" class="mobile-item">[03] ISP_FEED</a>
-        <a href="#features" (click)="toggleMenu()" class="mobile-item">[04] MODULES</a>
+        <a [routerLink]="['/']" fragment="isp-plans" (click)="toggleMenu()" class="mobile-item">[03] ISP_FEED</a>
+        <a [routerLink]="['/']" fragment="features" (click)="toggleMenu()" class="mobile-item">[04] MODULES</a>
       </nav>
       <div class="mobile-auth-section">
         @if (!isAuth()) {
@@ -130,19 +130,32 @@
 
   <!-- Live Scrolling Price Ticker Band -->
   <div class="ticker-wrap" aria-label="Live Tunisian price ticker">
-    <div class="ticker-track">
-      <span class="tick-item"><span class="tick-sym">RTX4060-MSI</span> <span class="tick-down">▼ -11.0%</span> 1,289 TND @MYTEK</span>
-      <span class="tick-item"><span class="tick-sym">IDEAPAD-S3</span> <span class="tick-down">▼ -9.3%</span> 2,349 TND @TUNISIANET</span>
-      <span class="tick-item"><span class="tick-sym">ODYSSEY-G5</span> <span class="tick-down">▼ -13.3%</span> 849 TND @SPACENET</span>
-      <span class="tick-item"><span class="tick-sym">VICTUS-15</span> <span class="tick-down">▼ -7.3%</span> 2,679 TND @MYTEK</span>
-      <span class="tick-item"><span class="tick-sym">ORANGE-200M</span> <span class="tick-sym">FTTH</span> 129.00 TND/MO</span>
-      <span class="tick-item"><span class="tick-sym">DDR5-32GB</span> <span class="tick-up">▲ +2.4%</span> 389 TND @SPACENET</span>
-      <span class="tick-item"><span class="tick-sym">RTX4060-MSI</span> <span class="tick-down">▼ -11.0%</span> 1,289 TND @MYTEK</span>
-      <span class="tick-item"><span class="tick-sym">IDEAPAD-S3</span> <span class="tick-down">▼ -9.3%</span> 2,349 TND @TUNISIANET</span>
-      <span class="tick-item"><span class="tick-sym">ODYSSEY-G5</span> <span class="tick-down">▼ -13.3%</span> 849 TND @SPACENET</span>
-      <span class="tick-item"><span class="tick-sym">VICTUS-15</span> <span class="tick-down">▼ -7.3%</span> 2,679 TND @MYTEK</span>
-      <span class="tick-item"><span class="tick-sym">ORANGE-200M</span> <span class="tick-sym">FTTH</span> 129.00 TND/MO</span>
-      <span class="tick-item"><span class="tick-sym">DDR5-32GB</span> <span class="tick-up">▲ +2.4%</span> 389 TND @SPACENET</span>
-    </div>
+    @if (tickerLoopItems().length > 0) {
+      <div class="ticker-track">
+        @for (item of tickerLoopItems(); track $index) {
+          <a
+            [routerLink]="['/products']"
+            [queryParams]="{ q: item.query }"
+            [title]="item.title"
+            class="tick-item"
+          >
+            <span class="tick-sym">{{ item.symbol }}</span>
+            <span [class.tick-down]="item.badgeType === 'down'" [class.tick-neutral]="item.badgeType === 'neutral'">
+              {{ item.badgeText }}
+            </span>
+            {{ item.price | number:'1.3-3' }} TND &#64;{{ item.retailerCode }}
+          </a>
+        }
+      </div>
+    } @else if (isTickerLoading()) {
+      <div class="ticker-status">
+        <span class="tick-sym">LIVE_FEED</span> // SYNCING REAL-TIME PRICE DROPS ACROSS MYTEK · TUNISIANET · SPACENET...
+      </div>
+    } @else {
+      <div class="ticker-status">
+        <span class="tick-sym">LIVE_FEED</span> // NO ACTIVE PRICE DROPS RECORDED YET ·
+        <a [routerLink]="['/products']" class="tick-link">BROWSE FULL CATALOG →</a>
+      </div>
+    }
   </div>
 </header>
