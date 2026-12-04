@@ -26,6 +26,7 @@ export class ProductBLLService {
   readonly selectedProduct = signal<ProductComparisonDto | null>(null);
   readonly selectedPriceHistory = signal<PriceHistoryDto[]>([]);
   readonly loadingHistory = signal<boolean>(false);
+  readonly historyDays = signal<number>(30);
 
   // Market overview stats
   readonly marketOverview = signal<MarketOverviewDto | null>(null);
@@ -80,10 +81,18 @@ export class ProductBLLService {
 
   selectProduct(product: ProductComparisonDto): void {
     this.selectedProduct.set(product);
+    this.loadPriceHistory(product.id);
+  }
+
+  loadPriceHistory(id: number, days?: number): void {
+    if (days !== undefined) {
+      this.historyDays.set(days);
+    }
+
     this.loadingHistory.set(true);
     this.selectedPriceHistory.set([]);
 
-    this.dal.getPriceHistory$(product.id)
+    this.dal.getPriceHistory$(id, this.historyDays())
       .pipe(finalize(() => this.loadingHistory.set(false)))
       .subscribe({
         next: history => this.selectedPriceHistory.set(history || []),

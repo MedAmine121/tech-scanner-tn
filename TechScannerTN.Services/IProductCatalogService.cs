@@ -11,7 +11,7 @@ public interface IProductCatalogService
 
     Task<ProductComparisonDto?> GetProductDetailsAsync(int productId, CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<PriceHistoryDto>> GetPriceHistoryAsync(int productId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PriceHistoryDto>> GetPriceHistoryAsync(int productId, int days = 30, CancellationToken cancellationToken = default);
 
     Task<MarketOverviewDto> GetMarketOverviewAsync(CancellationToken cancellationToken = default);
 

@@ -90,19 +90,21 @@ public class ProductCatalogService : IProductCatalogService
 
     public async Task<IReadOnlyList<PriceHistoryDto>> GetPriceHistoryAsync(
         int productId,
+        int days = 30,
         CancellationToken cancellationToken = default)
     {
+        var clampedDays = Math.Clamp(days, 1, 365);
         if (_cacheService == null)
         {
-            return await FetchPriceHistoryAsync(productId, cancellationToken);
+            return await FetchPriceHistoryAsync(productId, clampedDays, cancellationToken);
         }
 
         var version = await _cacheService.GetVersionTokenAsync(CatalogCacheScope, cancellationToken);
-        var cacheKey = $"products:v={version}:history:{productId}";
+        var cacheKey = $"products:v={version}:history:{productId}:days={clampedDays}";
 
         return await _cacheService.GetOrSetAsync(
             cacheKey,
-            ct => FetchPriceHistoryAsync(productId, ct),
+            ct => FetchPriceHistoryAsync(productId, clampedDays, ct),
             PriceHistoryTtl,
             cancellationToken);
     }
@@ -232,11 +234,14 @@ public class ProductCatalogService : IProductCatalogService
 
     private async Task<List<PriceHistoryDto>> FetchPriceHistoryAsync(
         int productId,
+        int clampedDays,
         CancellationToken cancellationToken)
     {
+        var cutoff = DateTime.UtcNow.AddDays(-clampedDays);
+
         return await _context.PriceHistories
             .AsNoTracking()
-            .Where(ph => ph.ProductId == productId)
+            .Where(ph => ph.ProductId == productId && ph.RecordedAt >= cutoff)
             .OrderBy(ph => ph.RecordedAt)
             .Select(ph => new PriceHistoryDto
             {
