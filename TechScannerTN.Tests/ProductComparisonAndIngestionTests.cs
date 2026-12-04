@@ -317,5 +317,55 @@ public class ProductComparisonAndIngestionTests
         Assert.Equal(1, tunisianetStats.CheapestOffersCount);
         Assert.Equal(50m, tunisianetStats.CheapestMarketSharePercentage);
     }
+
+    [Fact]
+    public async Task GetPriceHistoryAsync_FiltersByDaysWindow()
+    {
+        // Arrange
+        var (factory, options) = CreateInMemoryFactory(nameof(GetPriceHistoryAsync_FiltersByDaysWindow));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "HISTORY-SKU-1",
+            Title = "History Test Product",
+            ProductUrl = "https://mytek.tn/history-1",
+            RegularPrice = 500m,
+            FinalPrice = 500m,
+            IsInStock = true
+        });
+
+        await using var context = factory.CreateDbContext();
+        var product = await context.Products.FirstAsync();
+        var recentEntry = await context.PriceHistories.FirstAsync(ph => ph.ProductId == product.Id);
+        recentEntry.RecordedAt = DateTime.UtcNow.AddDays(-1);
+
+        var oldEntry = new PriceHistory
+        {
+            ProductId = product.Id,
+            RetailerId = recentEntry.RetailerId,
+            RegularPrice = 550m,
+            FinalPrice = 550m,
+            IsInStock = true,
+            RecordedAt = DateTime.UtcNow.AddDays(-45)
+        };
+        context.PriceHistories.Add(oldEntry);
+        await context.SaveChangesAsync();
+
+        var catalogService = new ProductCatalogService(context);
+
+        // Act
+        var history7 = await catalogService.GetPriceHistoryAsync(product.Id, days: 7);
+        var history60 = await catalogService.GetPriceHistoryAsync(product.Id, days: 60);
+
+        // Assert
+        Assert.Single(history7);
+        Assert.Equal(500m, history7[0].FinalPrice);
+
+        Assert.Equal(2, history60.Count);
+        Assert.Contains(history60, h => h.FinalPrice == 550m);
+        Assert.Contains(history60, h => h.FinalPrice == 500m);
+    }
 }
 

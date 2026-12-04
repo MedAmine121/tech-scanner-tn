@@ -59,9 +59,10 @@ public class ProductsController : ControllerBase
     [ProducesResponseType<IReadOnlyList<PriceHistoryDto>>(StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<PriceHistoryDto>>> GetPriceHistory(
         int id,
-        CancellationToken cancellationToken)
+        [FromQuery] int days = 30,
+        CancellationToken cancellationToken = default)
     {
-        var history = await _catalogService.GetPriceHistoryAsync(id, cancellationToken);
+        var history = await _catalogService.GetPriceHistoryAsync(id, days, cancellationToken);
         return Ok(history);
     }
 

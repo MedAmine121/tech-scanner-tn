@@ -23,8 +23,8 @@ export class ProductDALService {
     return this.api.GetRaw$<ProductComparisonDto>(`api/products/${id}`);
   }
 
-  getPriceHistory$(id: number): Observable<PriceHistoryDto[]> {
-    return this.api.GetRaw$<PriceHistoryDto[]>(`api/products/${id}/price-history`);
+  getPriceHistory$(id: number, days: number = 30): Observable<PriceHistoryDto[]> {
+    return this.api.GetRaw$<PriceHistoryDto[]>(`api/products/${id}/price-history`, { days });
   }
 
   getPriceDrops$(limit: number = 20): Observable<ProductComparisonDto[]> {
