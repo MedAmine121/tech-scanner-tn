@@ -367,5 +367,135 @@ public class ProductComparisonAndIngestionTests
         Assert.Contains(history60, h => h.FinalPrice == 550m);
         Assert.Contains(history60, h => h.FinalPrice == 500m);
     }
+
+    [Fact]
+    public async Task IngestionAndCatalog_ResolvesCategoryAndFiltersByBrandCategoryAndPriceRange()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(IngestionAndCatalog_ResolvesCategoryAndFiltersByBrandCategoryAndPriceRange));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "LAPTOP-LEN-1",
+            Title = "Lenovo IdeaPad 3",
+            ProductUrl = "https://mytek.tn/lenovo-1",
+            FinalPrice = 1500m,
+            IsInStock = true,
+            Manufacturer = "Lenovo",
+            RawCategory = "Laptops"
+        });
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "TUNISIANET",
+            RetailerSku = "GPU-MSI-1",
+            Title = "MSI RTX 4060",
+            ProductUrl = "https://tunisianet.com.tn/msi-1",
+            FinalPrice = 1300m,
+            IsInStock = true,
+            Manufacturer = "MSI",
+            RawCategory = "Graphics Cards"
+        });
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "SPACENET",
+            RetailerSku = "LAPTOP-ASUS-1",
+            Title = "ASUS ROG G16",
+            ProductUrl = "https://spacenet.tn/asus-1",
+            FinalPrice = 4200m,
+            IsInStock = true,
+            Manufacturer = "ASUS",
+            RawCategory = "Laptops"
+        });
+
+        await using var context = factory.CreateDbContext();
+        var catalogService = new ProductCatalogService(context);
+
+        // Act
+        var filterOptions = await catalogService.GetFilterOptionsAsync();
+        var lenovoBrand = filterOptions.Brands.First(b => b.Name == "Lenovo");
+        var laptopsCategory = filterOptions.Categories.First(c => c.Name == "Laptops");
+
+        var byBrand = await catalogService.GetProductsAsync(new ProductFilterRequest { BrandId = lenovoBrand.Id });
+        var byCategoryId = await catalogService.GetProductsAsync(new ProductFilterRequest { CategoryId = laptopsCategory.Id });
+        var byPriceRange = await catalogService.GetProductsAsync(new ProductFilterRequest { MinPrice = 1200m, MaxPrice = 1600m });
+        var byCombined = await catalogService.GetProductsAsync(new ProductFilterRequest
+        {
+            Category = "Laptops",
+            MinPrice = 1000m,
+            MaxPrice = 2000m
+        });
+
+        // Assert
+        Assert.Equal(3, filterOptions.Brands.Count);
+        Assert.Equal(2, filterOptions.Categories.Count);
+        Assert.Equal(2, laptopsCategory.ProductCount);
+        Assert.Equal(1300m, filterOptions.MinPrice);
+        Assert.Equal(4200m, filterOptions.MaxPrice);
+
+        Assert.Single(byBrand.Items);
+        Assert.Equal("Lenovo IdeaPad 3", byBrand.Items[0].Title);
+
+        Assert.Equal(2, byCategoryId.TotalCount);
+        Assert.Equal(2, byPriceRange.TotalCount);
+
+        Assert.Single(byCombined.Items);
+        Assert.Equal("Lenovo IdeaPad 3", byCombined.Items[0].Title);
+    }
+
+    [Fact]
+    public async Task GetFilterOptionsAsync_FallsBackToRawCategoryWhenUnifiedCategoriesUnlinked()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(GetFilterOptionsAsync_FallsBackToRawCategoryWhenUnifiedCategoriesUnlinked));
+        await using var context = factory.CreateDbContext();
+
+        var product = new Product
+        {
+            Title = "Legacy Unlinked Monitor",
+            NormalizedSku = "MON-LEG-1",
+            MinPrice = 750m,
+            MaxPrice = 750m,
+            HistoricalLowPrice = 750m,
+            HistoricalHighPrice = 750m,
+            OffersCount = 1,
+            CategoryId = null
+        };
+        context.Products.Add(product);
+        await context.SaveChangesAsync();
+
+        context.ProductListings.Add(new ProductListing
+        {
+            ProductId = product.Id,
+            RetailerId = 1,
+            RetailerSku = "MON-LEG-1",
+            Title = product.Title,
+            ProductUrl = "https://mytek.tn/mon-leg-1",
+            RegularPrice = 750m,
+            FinalPrice = 750m,
+            IsInStock = true,
+            IsActive = true,
+            RawCategory = "Monitors"
+        });
+        await context.SaveChangesAsync();
+
+        var catalogService = new ProductCatalogService(context);
+
+        // Act
+        var options = await catalogService.GetFilterOptionsAsync();
+        var byRawCategory = await catalogService.GetProductsAsync(new ProductFilterRequest { Category = "Monitors" });
+
+        // Assert
+        var monitorCategory = Assert.Single(options.Categories);
+        Assert.Null(monitorCategory.Id);
+        Assert.Equal("Monitors", monitorCategory.Name);
+        Assert.Equal(1, monitorCategory.ProductCount);
+
+        Assert.Single(byRawCategory.Items);
+        Assert.Equal("Legacy Unlinked Monitor", byRawCategory.Items[0].Title);
+    }
 }
 

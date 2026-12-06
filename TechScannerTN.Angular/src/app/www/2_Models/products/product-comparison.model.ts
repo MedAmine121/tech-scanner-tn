@@ -57,6 +57,7 @@ export interface ProductFilterRequest {
   searchTerm?: string;
   brandId?: number;
   categoryId?: number;
+  category?: string;
   retailerId?: number;
   minPrice?: number;
   maxPrice?: number;
@@ -65,6 +66,20 @@ export interface ProductFilterRequest {
   sortBy?: string;
   page?: number;
   pageSize?: number;
+}
+
+export interface FilterOptionDto {
+  id?: number | null;
+  name: string;
+  slug: string;
+  productCount: number;
+}
+
+export interface CatalogFilterOptionsDto {
+  brands: FilterOptionDto[];
+  categories: FilterOptionDto[];
+  minPrice: number;
+  maxPrice: number;
 }
 
 export interface PagedResult<T> {

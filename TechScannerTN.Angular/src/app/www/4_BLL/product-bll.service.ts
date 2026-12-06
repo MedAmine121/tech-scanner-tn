@@ -6,9 +6,24 @@ import {
   ProductComparisonDto,
   ProductFilterRequest,
   PriceHistoryDto,
-  MarketOverviewDto
+  MarketOverviewDto,
+  CatalogFilterOptionsDto
 } from '../2_Models/products/product-comparison.model';
 import { IspPlanDto } from '../2_Models/providers/internet-provider.model';
+
+export function normalizePriceRange(
+  min: number | null | undefined,
+  max: number | null | undefined
+): { minPrice: number | null; maxPrice: number | null } {
+  let cleanMin = min !== null && min !== undefined && Number.isFinite(Number(min)) ? Math.max(0, Number(min)) : null;
+  let cleanMax = max !== null && max !== undefined && Number.isFinite(Number(max)) ? Math.max(0, Number(max)) : null;
+
+  if (cleanMin !== null && cleanMax !== null && cleanMin > cleanMax) {
+    [cleanMin, cleanMax] = [cleanMax, cleanMin];
+  }
+
+  return { minPrice: cleanMin, maxPrice: cleanMax };
+}
 
 export interface TickerItem {
   id: number;
@@ -130,8 +145,13 @@ export class ProductBLLService {
   readonly ispProviderCount = signal<number>(0);
   readonly loadingIspPlans = signal<boolean>(false);
 
-  // Active filters
+  // Filter options & active filters
+  readonly filterOptions = signal<CatalogFilterOptionsDto | null>(null);
+  readonly loadingFilters = signal<boolean>(false);
   readonly searchTerm = signal<string>('');
+  readonly selectedBrandId = signal<number | null>(null);
+  readonly selectedCategoryId = signal<number | null>(null);
+  readonly selectedCategoryName = signal<string | null>(null);
   readonly selectedRetailerId = signal<number | null>(null);
   readonly onlyInStock = signal<boolean>(false);
   readonly onlyHistoricalLows = signal<boolean>(false);
@@ -147,6 +167,9 @@ export class ProductBLLService {
       page: this.page(),
       pageSize: this.pageSize(),
       searchTerm: this.searchTerm() || undefined,
+      brandId: this.selectedBrandId() ?? undefined,
+      categoryId: this.selectedCategoryId() ?? undefined,
+      category: this.selectedCategoryId() === null ? (this.selectedCategoryName() || undefined) : undefined,
       retailerId: this.selectedRetailerId() ?? undefined,
       onlyInStock: this.onlyInStock() || undefined,
       onlyHistoricalLows: this.onlyHistoricalLows() || undefined,
@@ -319,8 +342,33 @@ export class ProductBLLService {
     this.selectedPriceHistory.set([]);
   }
 
+  loadFilterOptions(force: boolean = false): void {
+    if (!force && (this.loadingFilters() || this.filterOptions() !== null)) {
+      return;
+    }
+
+    this.loadingFilters.set(true);
+    this.dal.getFilterOptions$()
+      .pipe(finalize(() => this.loadingFilters.set(false)))
+      .subscribe({
+        next: options => this.filterOptions.set(options),
+        error: err => console.warn('Could not load catalog filter options:', err)
+      });
+  }
+
   setSearch(term: string): void {
     this.searchTerm.set(term);
+    this.loadProducts(1);
+  }
+
+  setBrand(brandId: number | null): void {
+    this.selectedBrandId.set(brandId);
+    this.loadProducts(1);
+  }
+
+  setCategory(categoryId: number | null, categoryName: string | null = null): void {
+    this.selectedCategoryId.set(categoryId);
+    this.selectedCategoryName.set(categoryName);
     this.loadProducts(1);
   }
 
@@ -345,13 +393,44 @@ export class ProductBLLService {
   }
 
   setPriceRange(min: number | null, max: number | null): void {
-    this.minPrice.set(min);
-    this.maxPrice.set(max);
+    const normalized = normalizePriceRange(min, max);
+    this.minPrice.set(normalized.minPrice);
+    this.maxPrice.set(normalized.maxPrice);
     this.loadProducts(1);
+  }
+
+  applyFiltersState(state: {
+    searchTerm?: string;
+    brandId?: number | null;
+    categoryId?: number | null;
+    categoryName?: string | null;
+    retailerId?: number | null;
+    minPrice?: number | null;
+    maxPrice?: number | null;
+    onlyInStock?: boolean;
+    onlyHistoricalLows?: boolean;
+    sortBy?: string;
+    page?: number;
+  }): void {
+    const normalized = normalizePriceRange(state.minPrice, state.maxPrice);
+    this.searchTerm.set(state.searchTerm ?? '');
+    this.selectedBrandId.set(state.brandId ?? null);
+    this.selectedCategoryId.set(state.categoryId ?? null);
+    this.selectedCategoryName.set(state.categoryName ?? null);
+    this.selectedRetailerId.set(state.retailerId ?? null);
+    this.minPrice.set(normalized.minPrice);
+    this.maxPrice.set(normalized.maxPrice);
+    this.onlyInStock.set(state.onlyInStock ?? false);
+    this.onlyHistoricalLows.set(state.onlyHistoricalLows ?? false);
+    this.sortBy.set(state.sortBy || 'cheapest');
+    this.loadProducts(state.page && state.page >= 1 ? state.page : 1);
   }
 
   resetFilters(): void {
     this.searchTerm.set('');
+    this.selectedBrandId.set(null);
+    this.selectedCategoryId.set(null);
+    this.selectedCategoryName.set(null);
     this.selectedRetailerId.set(null);
     this.onlyInStock.set(false);
     this.onlyHistoricalLows.set(false);

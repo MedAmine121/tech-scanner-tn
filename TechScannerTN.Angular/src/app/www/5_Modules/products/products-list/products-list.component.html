@@ -117,7 +117,7 @@
                 type="button"
                 class="pill-btn pill-toggle"
                 [class.active]="bll.onlyHistoricalLows()"
-                (click)="bll.toggleHistoricalLows()"
+                (click)="onToggleHistoricalLows()"
               >
                 [★ ALL-TIME_LOWS]
               </button>
@@ -125,7 +125,7 @@
                 type="button"
                 class="pill-btn pill-toggle-stock"
                 [class.active]="bll.onlyInStock()"
-                (click)="bll.toggleInStock()"
+                (click)="onToggleInStock()"
               >
                 [● IN_STOCK_ONLY]
               </button>
@@ -147,25 +147,120 @@
           </div>
         </div>
 
+        <!-- Category, Brand & Price Range Row -->
+        <div class="filters-row filters-row-secondary">
+          <div class="filter-group">
+            <span class="group-label">CATEGORY:</span>
+            <div class="select-wrapper">
+              <select
+                class="sort-select filter-select"
+                aria-label="Filter by category"
+                [value]="selectedCategoryKey()"
+                (change)="onCategoryChange($event)"
+              >
+                <option value="">ALL CATEGORIES</option>
+                @for (cat of bll.filterOptions()?.categories ?? []; track cat.name) {
+                  <option [value]="cat.id !== null && cat.id !== undefined ? 'id:' + cat.id : 'name:' + cat.name">
+                    {{ cat.name }} ({{ cat.productCount }})
+                  </option>
+                }
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-group">
+            <span class="group-label">BRAND:</span>
+            <div class="select-wrapper">
+              <select
+                class="sort-select filter-select"
+                aria-label="Filter by brand"
+                [value]="bll.selectedBrandId() ?? ''"
+                (change)="onBrandChange($event)"
+              >
+                <option value="">ALL BRANDS</option>
+                @for (brand of bll.filterOptions()?.brands ?? []; track brand.id ?? brand.name) {
+                  @if (brand.id !== null && brand.id !== undefined) {
+                    <option [value]="brand.id">{{ brand.name }} ({{ brand.productCount }})</option>
+                  }
+                }
+              </select>
+            </div>
+          </div>
+
+          <div class="filter-group price-range-group">
+            <span class="group-label">PRICE_TND:</span>
+            <div class="price-inputs-wrapper">
+              <input
+                type="number"
+                min="0"
+                step="10"
+                class="price-input"
+                aria-label="Minimum price in TND"
+                [placeholder]="bll.filterOptions()?.minPrice ? 'Min ' + (bll.filterOptions()!.minPrice | number:'1.0-0') : 'Min'"
+                [ngModel]="minPriceInput()"
+                (ngModelChange)="minPriceInput.set($event === '' || $event === null ? null : +$event)"
+                (keyup.enter)="onApplyPriceFilter()"
+              />
+              <span class="price-sep">—</span>
+              <input
+                type="number"
+                min="0"
+                step="10"
+                class="price-input"
+                aria-label="Maximum price in TND"
+                [placeholder]="bll.filterOptions()?.maxPrice ? 'Max ' + (bll.filterOptions()!.maxPrice | number:'1.0-0') : 'Max'"
+                [ngModel]="maxPriceInput()"
+                (ngModelChange)="maxPriceInput.set($event === '' || $event === null ? null : +$event)"
+                (keyup.enter)="onApplyPriceFilter()"
+              />
+              <button (click)="onApplyPriceFilter()" class="btn-apply-price" type="button">[APPLY]</button>
+              @if (bll.minPrice() !== null || bll.maxPrice() !== null) {
+                <button (click)="onClearPriceFilter()" class="btn-clear-price" type="button" title="Clear price range">[×]</button>
+              }
+            </div>
+          </div>
+        </div>
+
         <!-- Active Filter Indicator & Reset -->
-        @if (bll.searchTerm() || bll.selectedRetailerId() !== null || bll.onlyInStock() || bll.onlyHistoricalLows()) {
+        @if (hasActiveFilters()) {
           <div class="active-filters-bar">
             <span class="active-text">ACTIVE_FILTERS:</span>
             @if (bll.searchTerm()) {
-              <span class="active-tag">QUERY="{{ bll.searchTerm() }}"</span>
+              <button (click)="onSearchClear()" class="active-tag active-tag-btn" type="button" title="Remove search filter">
+                QUERY="{{ bll.searchTerm() }}" ×
+              </button>
+            }
+            @if (selectedCategoryLabel(); as catLabel) {
+              <button (click)="onClearCategory()" class="active-tag active-tag-btn" type="button" title="Remove category filter">
+                CATEGORY={{ catLabel }} ×
+              </button>
+            }
+            @if (selectedBrandLabel(); as brandLabel) {
+              <button (click)="onClearBrand()" class="active-tag active-tag-btn" type="button" title="Remove brand filter">
+                BRAND={{ brandLabel }} ×
+              </button>
             }
             @if (bll.selectedRetailerId()) {
-              <span class="active-tag">
-                STORE={{ bll.selectedRetailerId() === 1 ? 'MYTEK' : bll.selectedRetailerId() === 2 ? 'TUNISIANET' : 'SPACENET' }}
-              </span>
+              <button (click)="onRetailerFilter(null)" class="active-tag active-tag-btn" type="button" title="Remove store filter">
+                STORE={{ bll.selectedRetailerId() === 1 ? 'MYTEK' : bll.selectedRetailerId() === 2 ? 'TUNISIANET' : 'SPACENET' }} ×
+              </button>
+            }
+            @if (bll.minPrice() !== null || bll.maxPrice() !== null) {
+              <button (click)="onClearPriceFilter()" class="active-tag active-tag-btn" type="button" title="Remove price filter">
+                PRICE={{ bll.minPrice() !== null ? (bll.minPrice() | number:'1.0-0') : '0' }}..{{ bll.maxPrice() !== null ? (bll.maxPrice() | number:'1.0-0') : '∞' }} TND ×
+              </button>
             }
             @if (bll.onlyHistoricalLows()) {
-              <span class="active-tag">FLAG=ALL_TIME_LOW</span>
+              <button (click)="onToggleHistoricalLows()" class="active-tag active-tag-btn" type="button" title="Remove all-time low filter">
+                FLAG=ALL_TIME_LOW ×
+              </button>
             }
             @if (bll.onlyInStock()) {
-              <span class="active-tag">STATUS=IN_STOCK</span>
+              <button (click)="onToggleInStock()" class="active-tag active-tag-btn" type="button" title="Remove in-stock filter">
+                STATUS=IN_STOCK ×
+              </button>
             }
-            <button (click)="bll.resetFilters(); searchInput.set('')" class="btn-reset-filters" type="button">
+            <button (click)="onResetAllFilters()" class="btn-reset-filters" type="button">
               [RESET_ALL]
             </button>
           </div>
@@ -210,7 +305,7 @@
           <p class="empty-desc">
             Zero SKUs matched your active query or filter constraints. Reset parameters or broaden search terms.
           </p>
-          <button (click)="bll.resetFilters(); searchInput.set('')" class="btn-primary-action" type="button">
+          <button (click)="onResetAllFilters()" class="btn-primary-action" type="button">
             RESET_ALL_FILTERS
           </button>
         </div>
