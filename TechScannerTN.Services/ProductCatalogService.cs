@@ -146,6 +146,23 @@ public class ProductCatalogService : IProductCatalogService
             cancellationToken);
     }
 
+    public async Task<CatalogFilterOptionsDto> GetFilterOptionsAsync(CancellationToken cancellationToken = default)
+    {
+        if (_cacheService == null)
+        {
+            return await FetchFilterOptionsAsync(cancellationToken);
+        }
+
+        var version = await _cacheService.GetVersionTokenAsync(CatalogCacheScope, cancellationToken);
+        var cacheKey = $"products:v={version}:filters";
+
+        return await _cacheService.GetOrSetAsync(
+            cacheKey,
+            FetchFilterOptionsAsync,
+            MarketOverviewTtl,
+            cancellationToken);
+    }
+
     private async Task<PagedResult<ProductComparisonDto>> FetchProductsAsync(
         ProductFilterRequest request,
         CancellationToken cancellationToken)
@@ -175,6 +192,14 @@ public class ProductCatalogService : IProductCatalogService
         if (request.CategoryId.HasValue)
         {
             query = query.Where(p => p.CategoryId == request.CategoryId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Category))
+        {
+            var categoryName = request.Category.Trim();
+            query = query.Where(p =>
+                (p.Category != null && p.Category.Name == categoryName)
+                || p.Listings.Any(l => l.IsActive && l.RawCategory == categoryName));
         }
 
         if (request.RetailerId.HasValue)
@@ -326,14 +351,80 @@ public class ProductCatalogService : IProductCatalogService
         };
     }
 
+    private async Task<CatalogFilterOptionsDto> FetchFilterOptionsAsync(CancellationToken cancellationToken)
+    {
+        var brands = await _context.Brands
+            .AsNoTracking()
+            .Where(b => b.Products.Any())
+            .Select(b => new FilterOptionDto
+            {
+                Id = b.Id,
+                Name = b.Name,
+                Slug = b.Slug,
+                ProductCount = b.Products.Count
+            })
+            .OrderByDescending(b => b.ProductCount)
+            .ThenBy(b => b.Name)
+            .ToListAsync(cancellationToken);
+
+        var categories = await _context.Categories
+            .AsNoTracking()
+            .Where(c => c.Products.Any())
+            .Select(c => new FilterOptionDto
+            {
+                Id = c.Id,
+                Name = c.Name,
+                Slug = c.Slug,
+                ProductCount = c.Products.Count
+            })
+            .OrderByDescending(c => c.ProductCount)
+            .ThenBy(c => c.Name)
+            .ToListAsync(cancellationToken);
+
+        if (categories.Count == 0)
+        {
+            categories = await _context.ProductListings
+                .AsNoTracking()
+                .Where(l => l.IsActive && l.ProductId != null && !string.IsNullOrWhiteSpace(l.RawCategory))
+                .GroupBy(l => l.RawCategory!)
+                .Select(g => new FilterOptionDto
+                {
+                    Id = null,
+                    Name = g.Key,
+                    Slug = string.Empty,
+                    ProductCount = g.Select(x => x.ProductId!.Value).Distinct().Count()
+                })
+                .OrderByDescending(c => c.ProductCount)
+                .ThenBy(c => c.Name)
+                .ToListAsync(cancellationToken);
+        }
+
+        decimal minPrice = 0;
+        decimal maxPrice = 0;
+        if (await _context.Products.AsNoTracking().AnyAsync(p => p.MinPrice > 0, cancellationToken))
+        {
+            minPrice = await _context.Products.AsNoTracking().Where(p => p.MinPrice > 0).MinAsync(p => p.MinPrice, cancellationToken);
+            maxPrice = await _context.Products.AsNoTracking().Where(p => p.MinPrice > 0).MaxAsync(p => p.MinPrice, cancellationToken);
+        }
+
+        return new CatalogFilterOptionsDto
+        {
+            Brands = brands,
+            Categories = categories,
+            MinPrice = minPrice,
+            MaxPrice = maxPrice
+        };
+    }
+
     private static string BuildProductsCacheKey(string version, ProductFilterRequest request)
     {
         var search = Uri.EscapeDataString(request.SearchTerm?.Trim() ?? string.Empty);
+        var category = Uri.EscapeDataString(request.Category?.Trim() ?? string.Empty);
         var sort = Uri.EscapeDataString(request.SortBy?.Trim().ToLowerInvariant() ?? "cheapest");
         var page = Math.Max(1, request.Page);
         var pageSize = Math.Clamp(request.PageSize, 1, 100);
 
-        return $"products:v={version}:list:q={search}:b={request.BrandId}:c={request.CategoryId}:r={request.RetailerId}:min={request.MinPrice}:max={request.MaxPrice}:stock={request.OnlyInStock}:low={request.OnlyHistoricalLows}:sort={sort}:p={page}:ps={pageSize}";
+        return $"products:v={version}:list:q={search}:b={request.BrandId}:c={request.CategoryId}:cat={category}:r={request.RetailerId}:min={request.MinPrice}:max={request.MaxPrice}:stock={request.OnlyInStock}:low={request.OnlyHistoricalLows}:sort={sort}:p={page}:ps={pageSize}";
     }
 
     private static ProductComparisonDto MapToComparisonDto(Product product)

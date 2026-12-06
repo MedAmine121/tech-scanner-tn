@@ -276,6 +276,86 @@
   border-color: var(--amber, #f59e0b);
 }
 
+.filters-row-secondary {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border, #262626);
+}
+
+.filter-select {
+  min-width: 190px;
+  max-width: 260px;
+}
+
+.price-inputs-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.price-input {
+  width: 105px;
+  padding: 0.35rem 0.55rem;
+  border-radius: 0;
+  background: #000000;
+  border: 1px solid var(--border-bright, #3a3a3a);
+  color: var(--text, #e5e5e5);
+  font-size: 0.72rem;
+  font-weight: 600;
+  outline: none;
+}
+
+.price-input:focus {
+  border-color: var(--amber, #f59e0b);
+}
+
+.price-input::placeholder {
+  color: #555555;
+}
+
+.price-sep {
+  color: var(--muted, #8a8a8a);
+  font-size: 0.75rem;
+}
+
+.btn-apply-price,
+.btn-clear-price {
+  padding: 0.35rem 0.65rem;
+  border-radius: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-apply-price {
+  background: var(--amber-dim, rgba(245, 158, 11, 0.14));
+  border: 1px solid var(--amber, #f59e0b);
+  color: var(--amber, #f59e0b);
+}
+
+.btn-apply-price:hover {
+  background: var(--amber, #f59e0b);
+  color: #000000;
+}
+
+.btn-clear-price {
+  background: var(--red-dim, rgba(239, 68, 68, 0.12));
+  border: 1px solid var(--red, #ef4444);
+  color: var(--red, #ef4444);
+}
+
+.active-tag-btn {
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.active-tag-btn:hover {
+  background: var(--red-dim, rgba(239, 68, 68, 0.12));
+  border-color: var(--red, #ef4444);
+  color: var(--red, #ef4444);
+}
+
 .active-filters-bar {
   display: flex;
   align-items: center;

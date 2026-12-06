@@ -6,7 +6,8 @@ import {
   ProductFilterRequest,
   PagedResult,
   PriceHistoryDto,
-  MarketOverviewDto
+  MarketOverviewDto,
+  CatalogFilterOptionsDto
 } from '../2_Models/products/product-comparison.model';
 
 @Injectable({
@@ -17,6 +18,10 @@ export class ProductDALService {
 
   getProducts$(filter: ProductFilterRequest): Observable<PagedResult<ProductComparisonDto>> {
     return this.api.GetRaw$<PagedResult<ProductComparisonDto>>('api/products', filter);
+  }
+
+  getFilterOptions$(): Observable<CatalogFilterOptionsDto> {
+    return this.api.GetRaw$<CatalogFilterOptionsDto>('api/products/filters');
   }
 
   getProductDetails$(id: number): Observable<ProductComparisonDto> {

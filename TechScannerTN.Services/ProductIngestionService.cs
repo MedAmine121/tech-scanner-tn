@@ -39,11 +39,17 @@ public partial class ProductIngestionService : IProductIngestionService
         var retailerId = await GetRetailerIdAsync(context, item.RetailerCode, cancellationToken);
         var cleanSku = NormalizeSku(item.RetailerSku);
 
-        // 1. Resolve Brand if provided
+        // 1. Resolve Brand and Category if provided
         int? brandId = null;
         if (!string.IsNullOrWhiteSpace(item.Manufacturer))
         {
             brandId = await GetOrCreateBrandIdAsync(context, item.Manufacturer, cancellationToken);
+        }
+
+        int? categoryId = null;
+        if (!string.IsNullOrWhiteSpace(item.RawCategory))
+        {
+            categoryId = await GetOrCreateCategoryIdAsync(context, item.RawCategory, cancellationToken);
         }
 
         // 2. Lookup existing listing for this retailer & SKU
@@ -133,6 +139,7 @@ public partial class ProductIngestionService : IProductIngestionService
                 Title = CleanProductTitle(item.Title),
                 NormalizedSku = cleanSku,
                 BrandId = brandId,
+                CategoryId = categoryId,
                 PrimaryImageUrl = item.ImageUrl,
                 Description = item.Description,
                 MinPrice = item.FinalPrice,
@@ -148,6 +155,11 @@ public partial class ProductIngestionService : IProductIngestionService
 
             context.Products.Add(canonicalProduct);
             await context.SaveChangesAsync(cancellationToken);
+        }
+        else
+        {
+            canonicalProduct.BrandId ??= brandId;
+            canonicalProduct.CategoryId ??= categoryId;
         }
 
         listing.ProductId = canonicalProduct.Id;
@@ -388,7 +400,7 @@ public partial class ProductIngestionService : IProductIngestionService
         CancellationToken cancellationToken)
     {
         var cleanName = manufacturer.Trim();
-        var slug = GenerateSlug(cleanName);
+        var slug = GenerateSlug(cleanName, "brand");
 
         var brand = await context.Brands.FirstOrDefaultAsync(b => b.Slug == slug, cancellationToken);
         if (brand == null)
@@ -400,10 +412,54 @@ public partial class ProductIngestionService : IProductIngestionService
                 CreatedAt = DateTime.UtcNow
             };
             context.Brands.Add(brand);
-            await context.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                context.Entry(brand).State = EntityState.Detached;
+                brand = await context.Brands.FirstOrDefaultAsync(b => b.Slug == slug, cancellationToken)
+                    ?? throw new InvalidOperationException($"Failed to resolve brand '{cleanName}'.");
+            }
         }
 
         return brand.Id;
+    }
+
+    private static async Task<int> GetOrCreateCategoryIdAsync(
+        TechScannerContext context,
+        string rawCategory,
+        CancellationToken cancellationToken)
+    {
+        var cleanName = CleanProductTitle(rawCategory);
+        var slug = GenerateSlug(cleanName, "category");
+
+        var category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == slug, cancellationToken);
+        if (category == null)
+        {
+            var now = DateTime.UtcNow;
+            category = new Category
+            {
+                Name = cleanName,
+                Slug = slug,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            context.Categories.Add(category);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException)
+            {
+                context.Entry(category).State = EntityState.Detached;
+                category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == slug, cancellationToken)
+                    ?? throw new InvalidOperationException($"Failed to resolve category '{cleanName}'.");
+            }
+        }
+
+        return category.Id;
     }
 
     public static string NormalizeSku(string? rawSku)
@@ -431,12 +487,12 @@ public partial class ProductIngestionService : IProductIngestionService
         return 0;
     }
 
-    private static string GenerateSlug(string text)
+    private static string GenerateSlug(string text, string fallbackPrefix = "item")
     {
         var str = text.ToLowerInvariant();
         str = Regex.Replace(str, @"[^a-z0-9\s-]", "");
         str = Regex.Replace(str, @"\s+", "-").Trim('-');
-        return string.IsNullOrWhiteSpace(str) ? "brand-" + Guid.NewGuid().ToString("N")[..6] : str;
+        return string.IsNullOrWhiteSpace(str) ? $"{fallbackPrefix}-" + Guid.NewGuid().ToString("N")[..6] : str;
     }
 }
 

@@ -16,5 +16,7 @@ public interface IProductCatalogService
     Task<MarketOverviewDto> GetMarketOverviewAsync(CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ProductComparisonDto>> GetPriceDropsAsync(int limit = 20, CancellationToken cancellationToken = default);
+
+    Task<CatalogFilterOptionsDto> GetFilterOptionsAsync(CancellationToken cancellationToken = default);
 }
 

@@ -67,6 +67,17 @@ public class ProductsController : ControllerBase
     }
 
     /// <summary>
+    /// Gets available brand, category, and price-range bounds for catalog filtering.
+    /// </summary>
+    [HttpGet("filters")]
+    [ProducesResponseType<CatalogFilterOptionsDto>(StatusCodes.Status200OK)]
+    public async Task<ActionResult<CatalogFilterOptionsDto>> GetFilterOptions(CancellationToken cancellationToken)
+    {
+        var options = await _catalogService.GetFilterOptionsAsync(cancellationToken);
+        return Ok(options);
+    }
+
+    /// <summary>
     /// Gets products currently at or near their all-time lowest recorded price.
     /// </summary>
     [HttpGet("price-drops")]

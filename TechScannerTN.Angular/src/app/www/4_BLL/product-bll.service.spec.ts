@@ -1,6 +1,6 @@
 import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
-import { buildSparklinePoints, buildTickerItems } from './product-bll.service';
+import { buildSparklinePoints, buildTickerItems, normalizePriceRange } from './product-bll.service';
 import { PriceHistoryDto, ProductComparisonDto } from '../2_Models/products/product-comparison.model';
 
 describe('ProductBLLService live data helpers', () => {
@@ -159,5 +159,12 @@ describe('ProductBLLService live data helpers', () => {
       retailerCode: 'TUNISIANET',
       price: 1450
     });
+  });
+
+  it('normalizePriceRange clamps negatives, preserves nulls, and swaps inverted bounds', () => {
+    expect(normalizePriceRange(null, null)).toEqual({ minPrice: null, maxPrice: null });
+    expect(normalizePriceRange(-50, 1200)).toEqual({ minPrice: 0, maxPrice: 1200 });
+    expect(normalizePriceRange(3000, 1500)).toEqual({ minPrice: 1500, maxPrice: 3000 });
+    expect(normalizePriceRange(500, null)).toEqual({ minPrice: 500, maxPrice: null });
   });
 });
