@@ -328,13 +328,13 @@
               </div>
 
               <!-- Product Image -->
-              <div class="product-image-box">
+              <a [routerLink]="['/products', product.id]" class="product-image-box" [title]="product.title">
                 @if (product.primaryImageUrl) {
                   <img [src]="product.primaryImageUrl" [alt]="product.title" class="product-img" loading="lazy" />
                 } @else {
                   <div class="placeholder-img">[NO_IMAGE_FEED]</div>
                 }
-              </div>
+              </a>
 
               <!-- Product Header Info -->
               <div class="product-info">
@@ -342,7 +342,7 @@
                   <span class="sku-ref">SKU: {{ product.normalizedSku }}</span>
                 }
                 <h3 class="product-title" [title]="product.title">
-                  {{ product.title }}
+                  <a [routerLink]="['/products', product.id]" class="product-title-link">{{ product.title }}</a>
                 </h3>
               </div>
 
@@ -408,8 +408,11 @@
 
               <!-- Card Action Button -->
               <div class="card-footer-action">
-                <button (click)="bll.selectProduct(product)" class="btn-open-details" type="button">
-                  <span>[ PRICE HISTORY &amp; ORDER BOOK ]</span>
+                <a [routerLink]="['/products', product.id]" class="btn-open-details">
+                  <span>[ DETAILS &amp; SHARE → ]</span>
+                </a>
+                <button (click)="bll.selectProduct(product)" class="btn-quick-inspect" type="button" title="Quick modal preview">
+                  <span>[ QUICK ]</span>
                 </button>
               </div>
             </div>
@@ -590,6 +593,13 @@
 
         <!-- Modal Footer -->
         <div class="modal-footer">
+          <a
+            [routerLink]="['/products', sel.id]"
+            (click)="bll.closeSelectedProduct()"
+            class="btn-modal-page"
+          >
+            [OPEN_SHAREABLE_PAGE ↗]
+          </a>
           <button (click)="bll.closeSelectedProduct()" class="btn-modal-close" type="button">[CLOSE_WINDOW]</button>
         </div>
       </div>

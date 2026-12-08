@@ -493,6 +493,7 @@
   border: 1px solid var(--border, #262626);
   overflow: hidden;
   padding: 0.5rem;
+  text-decoration: none;
 }
 
 .product-img {
@@ -529,6 +530,16 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   height: 2.4rem;
+}
+
+.product-title-link {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.product-title-link:hover {
+  color: var(--amber, #f59e0b);
 }
 
 /* Price Highlight Box */
@@ -707,14 +718,23 @@
 }
 
 /* Card Action Button */
+.card-footer-action {
+  display: flex;
+  gap: 0.45rem;
+}
+
 .btn-open-details {
-  width: 100%;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 0.55rem;
   background: transparent;
   border: 1px solid var(--amber, #f59e0b);
   color: var(--amber, #f59e0b);
   font-size: 0.72rem;
   font-weight: 700;
+  text-decoration: none;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -722,6 +742,22 @@
 .btn-open-details:hover {
   background: var(--amber, #f59e0b);
   color: #000000;
+}
+
+.btn-quick-inspect {
+  padding: 0.55rem 0.65rem;
+  background: var(--surface-alt, #161616);
+  border: 1px solid var(--border-bright, #3a3a3a);
+  color: var(--muted, #8a8a8a);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-quick-inspect:hover {
+  border-color: var(--amber, #f59e0b);
+  color: var(--amber, #f59e0b);
 }
 
 /* Pagination */
@@ -1140,6 +1176,21 @@
   border-top: 1px solid var(--border, #262626);
   display: flex;
   justify-content: flex-end;
+  gap: 0.65rem;
+}
+
+.btn-modal-page {
+  padding: 0.45rem 1rem;
+  background: var(--amber, #f59e0b);
+  border: 1px solid var(--amber, #f59e0b);
+  color: #000000;
+  font-size: 0.74rem;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.btn-modal-page:hover {
+  background: var(--amber-hover, #fbbf24);
 }
 
 .btn-modal-close {

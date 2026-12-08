@@ -134,8 +134,7 @@
       <div class="ticker-track">
         @for (item of tickerLoopItems(); track $index) {
           <a
-            [routerLink]="['/products']"
-            [queryParams]="{ q: item.query }"
+            [routerLink]="['/products', item.id]"
             [title]="item.title"
             class="tick-item"
           >

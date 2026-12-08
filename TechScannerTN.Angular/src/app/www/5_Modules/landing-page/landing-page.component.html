@@ -143,8 +143,8 @@
                 </tbody>
               </table>
               <div class="book-foot">
-                <a [routerLink]="['/products']" [queryParams]="{ q: deal.normalizedSku || deal.title }" class="btn-full">
-                  [ INSPECT IN SCANNER → ]
+                <a [routerLink]="['/products', deal.id]" class="btn-full">
+                  [ INSPECT PRODUCT → ]
                 </a>
               </div>
             </article>
@@ -187,8 +187,7 @@
                     }
                   </div>
                   <a
-                    [routerLink]="['/products']"
-                    [queryParams]="{ q: item.normalizedSku || item.title }"
+                    [routerLink]="['/products', item.id]"
                     class="tape-item-link"
                   >
                     <strong class="tape-item-title">{{ item.title }}</strong>
