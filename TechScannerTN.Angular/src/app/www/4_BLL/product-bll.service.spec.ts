@@ -1,6 +1,16 @@
 import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
-import { buildSparklinePoints, buildTickerItems, normalizePriceRange } from './product-bll.service';
+import {
+  buildPriceChartGeometry,
+  buildProductDetailUrl,
+  buildProductSlug,
+  buildSparklinePoints,
+  buildTickerItems,
+  normalizeHistoryDays,
+  normalizePriceRange,
+  parseProductIdParam,
+  parseSpecifications
+} from './product-bll.service';
 import { PriceHistoryDto, ProductComparisonDto } from '../2_Models/products/product-comparison.model';
 
 describe('ProductBLLService live data helpers', () => {
@@ -166,5 +176,97 @@ describe('ProductBLLService live data helpers', () => {
     expect(normalizePriceRange(-50, 1200)).toEqual({ minPrice: 0, maxPrice: 1200 });
     expect(normalizePriceRange(3000, 1500)).toEqual({ minPrice: 1500, maxPrice: 3000 });
     expect(normalizePriceRange(500, null)).toEqual({ minPrice: 500, maxPrice: null });
+  });
+
+  it('parseProductIdParam accepts positive integers and rejects invalid ids', () => {
+    expect(parseProductIdParam('42')).toBe(42);
+    expect(parseProductIdParam(' 108 ')).toBe(108);
+    expect(parseProductIdParam('0')).toBeNull();
+    expect(parseProductIdParam('-5')).toBeNull();
+    expect(parseProductIdParam('42abc')).toBeNull();
+    expect(parseProductIdParam('abc')).toBeNull();
+    expect(parseProductIdParam(null)).toBeNull();
+  });
+
+  it('normalizeHistoryDays clamps bounds and falls back on invalid values', () => {
+    expect(normalizeHistoryDays(undefined)).toBe(30);
+    expect(normalizeHistoryDays('')).toBe(30);
+    expect(normalizeHistoryDays('abc', 90)).toBe(90);
+    expect(normalizeHistoryDays('0', 30)).toBe(30);
+    expect(normalizeHistoryDays('7')).toBe(7);
+    expect(normalizeHistoryDays(999)).toBe(365);
+  });
+
+  it('buildProductSlug and buildProductDetailUrl build shareable deep links', () => {
+    expect(buildProductSlug('Lenovo IdeaPad Slim 3 (15IAU7) / 8GB')).toBe('lenovo-ideapad-slim-3-15iau7-8gb');
+    expect(buildProductDetailUrl('https://techscanner.tn/', 42, 30, 'Lenovo IdeaPad Slim 3')).toBe(
+      'https://techscanner.tn/products/42/lenovo-ideapad-slim-3'
+    );
+    expect(buildProductDetailUrl('https://techscanner.tn', 42, 90, 'Lenovo IdeaPad Slim 3')).toBe(
+      'https://techscanner.tn/products/42/lenovo-ideapad-slim-3?days=90'
+    );
+    expect(buildProductDetailUrl('https://techscanner.tn', 42, 30)).toBe(
+      'https://techscanner.tn/products/42'
+    );
+  });
+
+  it('parseSpecifications handles JSON objects, arrays, key-value lines, and plain text', () => {
+    expect(parseSpecifications('{"CPU":"Ryzen 7","RAM":"16 GB"}')).toEqual([
+      { key: 'CPU', value: 'Ryzen 7' },
+      { key: 'RAM', value: '16 GB' }
+    ]);
+    expect(parseSpecifications('GPU: RTX 4060\nVRAM: 8GB')).toEqual([
+      { key: 'GPU', value: 'RTX 4060' },
+      { key: 'VRAM', value: '8GB' }
+    ]);
+    expect(parseSpecifications('Compact aluminum chassis')).toEqual([
+      { key: 'SPECIFICATIONS', value: 'Compact aluminum chassis' }
+    ]);
+    expect(parseSpecifications('')).toEqual([]);
+  });
+
+  it('buildPriceChartGeometry groups series by retailer and computes min/max/avg stats', () => {
+    const now = new Date('2026-11-30T12:00:00Z').getTime();
+    const history: PriceHistoryDto[] = [
+      {
+        id: 1,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1500,
+        finalPrice: 1400,
+        isInStock: true,
+        recordedAt: '2026-11-10T12:00:00Z'
+      },
+      {
+        id: 2,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1500,
+        finalPrice: 1200,
+        isInStock: true,
+        recordedAt: '2026-11-28T12:00:00Z'
+      },
+      {
+        id: 3,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1450,
+        finalPrice: 1300,
+        isInStock: true,
+        recordedAt: '2026-11-20T12:00:00Z'
+      }
+    ];
+
+    const chart = buildPriceChartGeometry(history, 30, now);
+    expect(chart.hasData).toBe(true);
+    expect(chart.pointCount).toBe(3);
+    expect(chart.minPrice).toBe(1200);
+    expect(chart.maxPrice).toBe(1400);
+    expect(chart.avgPrice).toBe(1300);
+    expect(chart.series).toHaveLength(2);
+    expect(chart.series.map(s => s.retailerCode)).toEqual(['MYTEK', 'TUNISIANET']);
   });
 });

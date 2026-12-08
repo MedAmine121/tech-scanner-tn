@@ -1,0 +1,428 @@
+<app-nav-bar></app-nav-bar>
+
+<main class="detail-page-container">
+  <div class="content-wrapper">
+    <!-- Terminal Breadcrumb & Share Action Bar -->
+    <div class="top-command-bar">
+      <nav class="breadcrumb-nav" aria-label="Breadcrumb">
+        <a [routerLink]="['/']" class="crumb-link">[01] OVERVIEW</a>
+        <span class="crumb-sep">/</span>
+        <a [routerLink]="['/products']" class="crumb-link">[02] CATALOG</a>
+        @if (product(); as p) {
+          @if (p.categoryName) {
+            <span class="crumb-sep">/</span>
+            <a [routerLink]="['/products']" [queryParams]="{ category: p.categoryName }" class="crumb-link">
+              {{ p.categoryName | uppercase }}
+            </a>
+          }
+          <span class="crumb-sep">/</span>
+          <span class="crumb-current">{{ p.normalizedSku || ('#' + p.id) }}</span>
+        }
+      </nav>
+
+      <div class="top-actions">
+        @if (product(); as p) {
+          <button
+            type="button"
+            class="btn-share-link"
+            [class.copied]="linkCopied()"
+            (click)="onCopyShareLink()"
+          >
+            {{ linkCopied() ? '[✓ LINK_COPIED]' : '[⎘ COPY_SHARE_LINK]' }}
+          </button>
+          @if (canNativeShare) {
+            <button type="button" class="btn-term-action" (click)="onNativeShare(p)">
+              [↗ SHARE]
+            </button>
+          }
+        }
+        <a [routerLink]="['/products']" class="btn-back-catalog">[← BACK_TO_CATALOG]</a>
+      </div>
+    </div>
+
+    <!-- Loading Skeleton State -->
+    @if (bll.loadingDetail()) {
+      <section class="detail-skeleton-box" aria-label="Loading product details">
+        <div class="skeleton-hero">
+          <div class="skeleton-image"></div>
+          <div class="skeleton-meta">
+            <div class="skeleton-line short"></div>
+            <div class="skeleton-line full"></div>
+            <div class="skeleton-line medium"></div>
+            <div class="skeleton-grid">
+              <div class="skeleton-cell"></div>
+              <div class="skeleton-cell"></div>
+              <div class="skeleton-cell"></div>
+              <div class="skeleton-cell"></div>
+            </div>
+          </div>
+        </div>
+        <div class="skeleton-table"></div>
+      </section>
+    } @else if (bll.detailNotFound()) {
+      <!-- 404 / Invalid Deep-Link State -->
+      <section class="status-panel">
+        <div class="status-code">[404 // CANONICAL_SKU_NOT_FOUND]</div>
+        <h1 class="status-heading">Product Telemetry Unavailable</h1>
+        <p class="status-message">
+          No canonical product matches this deep link. The item ID may be invalid or no longer indexed in the TechScannerTN catalog.
+        </p>
+        <div class="status-actions">
+          <a [routerLink]="['/products']" class="btn-amber-solid">[BROWSE FULL CATALOG →]</a>
+          <a [routerLink]="['/']" class="btn-term-action">[RETURN TO OVERVIEW]</a>
+        </div>
+      </section>
+    } @else if (bll.detailError(); as errMsg) {
+      <!-- Transient Error State -->
+      <section class="status-panel error">
+        <div class="status-code">[ERR // FEED_INTERRUPTED]</div>
+        <h1 class="status-heading">Failed to Load Product Telemetry</h1>
+        <p class="status-message">{{ errMsg }}</p>
+        <div class="status-actions">
+          <button type="button" class="btn-amber-solid" (click)="onRetry()">[RETRY_SCAN]</button>
+          <a [routerLink]="['/products']" class="btn-term-action">[OPEN CATALOG]</a>
+        </div>
+      </section>
+    } @else if (product(); as p) {
+      <!-- Canonical Hero Telemetry Card -->
+      <section class="hero-card" [class.at-all-time-low]="p.isAtHistoricalLow">
+        <div class="hero-media-col">
+          <div class="media-frame">
+            @if (heroImageUrl(); as img) {
+              <img [src]="img" [alt]="p.title" class="hero-img" />
+            } @else {
+              <div class="media-placeholder">[NO_IMAGE_FEED]</div>
+            }
+          </div>
+
+          <div class="share-uri-box">
+            <span class="uri-label">BOOKMARK_URI:</span>
+            <code class="uri-value" [title]="shareableUrl()">{{ shareableUrl() }}</code>
+          </div>
+        </div>
+
+        <div class="hero-info-col">
+          <div class="badges-strip">
+            @if (p.brandName) {
+              <a [routerLink]="['/products']" [queryParams]="{ q: p.brandName }" class="badge-brand">
+                {{ p.brandName }}
+              </a>
+            }
+            @if (p.categoryName) {
+              <a [routerLink]="['/products']" [queryParams]="{ category: p.categoryName }" class="badge-category">
+                {{ p.categoryName }}
+              </a>
+            }
+            @if (p.isAtHistoricalLow) {
+              <span class="badge-atl">★ ALL-TIME LOW</span>
+            }
+            @if (p.maxSavingsAmount > 0) {
+              <span class="badge-spread">
+                SAVE {{ p.maxSavingsAmount | number:'1.0-0' }} DT (-{{ p.maxSavingsPercentage }}%)
+              </span>
+            }
+          </div>
+
+          <h1 class="product-title">{{ p.title }}</h1>
+
+          <div class="identifiers-strip">
+            <span class="id-chip">CANONICAL_ID: #{{ p.id }}</span>
+            @if (p.normalizedSku) {
+              <button
+                type="button"
+                class="id-chip id-chip-btn"
+                (click)="onCopySku(p.normalizedSku)"
+                title="Copy SKU reference"
+              >
+                SKU: {{ p.normalizedSku }} {{ skuCopied() ? '✓' : '⎘' }}
+              </button>
+            }
+            @if (p.ean) {
+              <span class="id-chip">EAN: {{ p.ean }}</span>
+            }
+            <span class="id-chip">
+              ACTIVE_OFFERS: {{ p.offersCount }} ({{ inStockCount() }} IN STOCK)
+            </span>
+          </div>
+
+          <!-- 4-Cell Terminal Price Summary -->
+          <div class="summary-grid">
+            <div class="summary-cell">
+              <span class="cell-label">LOWEST_BID</span>
+              <span class="cell-value val-green">{{ p.cheapestPrice | number:'1.3-3' }} DT</span>
+              <span class="cell-sub">{{ p.cheapestRetailerName ? '@' + p.cheapestRetailerName : 'Best offer' }}</span>
+            </div>
+            <div class="summary-cell">
+              <span class="cell-label">HIGHEST_ASK</span>
+              <span class="cell-value val-red">{{ p.highestPrice | number:'1.3-3' }} DT</span>
+              <span class="cell-sub">Across {{ p.offers.length }} {{ p.offers.length === 1 ? 'store' : 'stores' }}</span>
+            </div>
+            <div class="summary-cell">
+              <span class="cell-label">ARBITRAGE_SPREAD</span>
+              <span class="cell-value val-amber">{{ p.maxSavingsAmount | number:'1.3-3' }} DT</span>
+              <span class="cell-sub">{{ p.maxSavingsPercentage }}% max delta</span>
+            </div>
+            <div class="summary-cell">
+              <span class="cell-label">HISTORICAL_BAND</span>
+              <span class="cell-value val-green">{{ p.historicalLowPrice | number:'1.3-3' }} DT</span>
+              <span class="cell-sub">
+                Peak: {{ p.historicalHighPrice | number:'1.3-3' }} DT
+              </span>
+            </div>
+          </div>
+
+          <!-- Primary Buy & Share CTA Row -->
+          <div class="hero-cta-row">
+            @if (primaryOffer(); as best) {
+              <a
+                [href]="best.productUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn-amber-solid btn-buy-best"
+              >
+                BUY AT {{ best.retailerName | uppercase }} — {{ best.finalPrice | number:'1.3-3' }} DT ↗
+              </a>
+            }
+            <button
+              type="button"
+              class="btn-term-action"
+              (click)="onCopyShareLink()"
+            >
+              {{ linkCopied() ? '✓ COPIED SHARE LINK' : '⎘ COPY DEEP LINK' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 01 // Multi-Store Order Book Comparison -->
+      <section class="panel-section">
+        <div class="section-header">
+          <h2 class="section-title">01 // MULTI-STORE ORDER BOOK COMPARISON</h2>
+          <span class="section-meta">{{ p.offers.length }} VERIFIED {{ p.offers.length === 1 ? 'LISTING' : 'LISTINGS' }}</span>
+        </div>
+
+        @if (p.offers.length === 0) {
+          <div class="empty-panel-box">NO ACTIVE RETAILER LISTINGS INDEXED FOR THIS SKU</div>
+        } @else {
+          <div class="table-scroll">
+            <table class="order-book-table">
+              <thead>
+                <tr>
+                  <th>Retailer</th>
+                  <th>Store SKU</th>
+                  <th>Ask Price</th>
+                  <th>Regular / Discount</th>
+                  <th>Spread vs Low</th>
+                  <th>Availability</th>
+                  <th>Last Synced</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (offer of p.offers; track offer.listingId) {
+                  <tr [class.row-cheapest]="offer.isCheapest">
+                    <td>
+                      <div class="retailer-cell">
+                        <span class="store-badge" [ngClass]="getStoreBadgeClass(offer.retailerCode)">
+                          {{ offer.retailerName }}
+                        </span>
+                        @if (offer.isCheapest) {
+                          <span class="chip-lowest">LOWEST</span>
+                        }
+                      </div>
+                    </td>
+                    <td class="mono-muted">{{ offer.retailerSku }}</td>
+                    <td class="price-cell">{{ offer.finalPrice | number:'1.3-3' }} DT</td>
+                    <td>
+                      @if (offer.regularPrice > offer.finalPrice) {
+                        <span class="reg-price">{{ offer.regularPrice | number:'1.3-3' }} DT</span>
+                        @if (offer.discountPercentage > 0) {
+                          <span class="discount-tag">-{{ offer.discountPercentage | number:'1.0-1' }}%</span>
+                        }
+                      } @else {
+                        <span class="mono-muted">—</span>
+                      }
+                    </td>
+                    <td>
+                      @if (offer.isCheapest) {
+                        <span class="spread-best">BEST_BID</span>
+                      } @else {
+                        <span class="spread-plus">
+                          +{{ offer.differenceVsCheapest | number:'1.3-3' }} DT (+{{ offer.differencePercentage }}%)
+                        </span>
+                      }
+                    </td>
+                    <td>
+                      <span
+                        class="stock-chip"
+                        [class.in-stock]="offer.isInStock"
+                        [class.out-stock]="!offer.isInStock"
+                        [title]="offer.stockStatusText || ''"
+                      >
+                        {{ offer.isInStock ? 'IN_STOCK' : 'OUT_OF_STOCK' }}
+                      </span>
+                    </td>
+                    <td class="mono-muted">{{ formatDate(offer.lastScrapedAt) }}</td>
+                    <td>
+                      <a
+                        [href]="offer.productUrl"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="btn-store-go"
+                      >
+                        OPEN_{{ offer.retailerName | uppercase }} ↗
+                      </a>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+
+      <!-- 02 // Historical Price Telemetry & Chart -->
+      <section class="panel-section">
+        <div class="section-header">
+          <h2 class="section-title">02 // HISTORICAL PRICE TELEMETRY ({{ bll.detailHistoryDays() }}D)</h2>
+          <div class="timeframe-tabs" role="group" aria-label="Price history timeframe">
+            @for (days of historyPresets; track days) {
+              <button
+                type="button"
+                class="tab-btn"
+                [class.active]="bll.detailHistoryDays() === days"
+                (click)="onSelectHistoryDays(days)"
+              >
+                [{{ days }}D]
+              </button>
+            }
+          </div>
+        </div>
+
+        @if (bll.loadingDetailHistory()) {
+          <div class="empty-panel-box">SYNCING {{ bll.detailHistoryDays() }}-DAY PRICE TELEMETRY...</div>
+        } @else if (!chartData().hasData) {
+          <div class="empty-panel-box">
+            NO HISTORICAL PRICE CHANGES RECORDED IN THE LAST {{ bll.detailHistoryDays() }} DAYS // MONITORING ACTIVE
+          </div>
+        } @else {
+          <!-- Window Stats & Legend -->
+          <div class="chart-panel">
+            <div class="chart-stats-bar">
+              <span>WINDOW_MIN: <strong class="val-green">{{ chartData().minPrice | number:'1.3-3' }} DT</strong></span>
+              <span>WINDOW_AVG: <strong class="val-amber">{{ chartData().avgPrice | number:'1.3-3' }} DT</strong></span>
+              <span>WINDOW_MAX: <strong class="val-red">{{ chartData().maxPrice | number:'1.3-3' }} DT</strong></span>
+              <span>SAMPLES: <strong>{{ chartData().pointCount }}</strong></span>
+            </div>
+
+            <div class="chart-svg-wrap">
+              <svg
+                class="price-chart-svg"
+                viewBox="0 0 720 220"
+                preserveAspectRatio="none"
+                role="img"
+                [attr.aria-label]="bll.detailHistoryDays() + '-day price history chart for ' + p.title"
+              >
+                @for (tick of chartData().yTicks; track tick.y) {
+                  <line
+                    x1="64"
+                    x2="702"
+                    [attr.y1]="tick.y"
+                    [attr.y2]="tick.y"
+                    stroke="#262626"
+                    stroke-dasharray="4 3"
+                  />
+                  <text
+                    x="58"
+                    [attr.y]="tick.y + 4"
+                    text-anchor="end"
+                    fill="#8a8a8a"
+                    font-size="10"
+                  >
+                    {{ tick.label }}
+                  </text>
+                }
+
+                @for (series of chartData().series; track series.retailerCode) {
+                  <polyline
+                    fill="none"
+                    [attr.stroke]="series.color"
+                    stroke-width="2.5"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                    [attr.points]="series.points"
+                  />
+                  <circle
+                    [attr.cx]="series.lastX"
+                    [attr.cy]="series.lastY"
+                    r="4"
+                    [attr.fill]="series.color"
+                  />
+                }
+
+                <text x="64" y="212" fill="#8a8a8a" font-size="10">{{ chartData().startDateLabel }}</text>
+                <text x="702" y="212" text-anchor="end" fill="#8a8a8a" font-size="10">{{ chartData().endDateLabel }}</text>
+              </svg>
+            </div>
+
+            <div class="chart-legend">
+              @for (series of chartData().series; track series.retailerCode) {
+                <div class="legend-item">
+                  <span class="legend-swatch" [style.background-color]="series.color"></span>
+                  <span class="legend-name">{{ series.retailerName }}</span>
+                  <span class="legend-price">{{ series.latestPrice | number:'1.3-3' }} DT</span>
+                </div>
+              }
+            </div>
+          </div>
+
+          <!-- Chronological Tape -->
+          <div class="history-tape">
+            @for (entry of chronologicalHistory(); track entry.id) {
+              <div class="tape-row">
+                <div class="tape-dot"></div>
+                <span class="store-badge" [ngClass]="getStoreBadgeClass(entry.retailerCode)">
+                  {{ entry.retailerName }}
+                </span>
+                <span class="tape-date">{{ formatDate(entry.recordedAt) }}</span>
+                <span class="tape-price">{{ entry.finalPrice | number:'1.3-3' }} DT</span>
+                @if (entry.regularPrice > entry.finalPrice) {
+                  <span class="reg-price">{{ entry.regularPrice | number:'1.3-3' }} DT</span>
+                }
+                <span class="tape-stock" [class.in]="entry.isInStock" [class.out]="!entry.isInStock">
+                  [{{ entry.isInStock ? 'IN_STOCK' : 'OUT_OF_STOCK' }}]
+                </span>
+              </div>
+            }
+          </div>
+        }
+      </section>
+
+      <!-- 03 // Description & Specifications -->
+      @if (p.description || parsedSpecs().length > 0) {
+        <section class="panel-section">
+          <div class="section-header">
+            <h2 class="section-title">03 // PRODUCT SPECIFICATIONS &amp; TELEMETRY NOTES</h2>
+          </div>
+
+          @if (p.description) {
+            <div class="description-box">{{ p.description }}</div>
+          }
+
+          @if (parsedSpecs().length > 0) {
+            <div class="specs-grid">
+              @for (spec of parsedSpecs(); track spec.key) {
+                <div class="spec-row">
+                  <span class="spec-key">{{ spec.key }}</span>
+                  <span class="spec-val">{{ spec.value }}</span>
+                </div>
+              }
+            </div>
+          }
+        </section>
+      }
+    }
+  </div>
+</main>
+
+<app-footer></app-footer>
