@@ -16,25 +16,24 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { combineLatest } from 'rxjs';
 import { NavBarComponent } from '../../shared/nav-bar-component/nav-bar-component';
 import { FooterComponent } from '../../shared/footer-component/footer-component';
+import { PriceHistoryChartComponent } from '../price-history-chart/price-history-chart.component';
 import { NotificationService } from '../../../1_Services/notification.service';
 import {
-  PriceChartData,
   ProductBLLService,
   ProductSpecEntry,
-  buildPriceChartGeometry,
   buildProductDetailUrl,
   normalizeHistoryDays,
   parseProductIdParam,
   parseSpecifications
 } from '../../../4_BLL/product-bll.service';
-import { PriceHistoryDto, ProductComparisonDto, RetailerOfferDto } from '../../../2_Models/products/product-comparison.model';
+import { ProductComparisonDto, RetailerOfferDto } from '../../../2_Models/products/product-comparison.model';
 
 const DEFAULT_PAGE_TITLE = 'TechScannerTN - Tech & ISP Price Comparator in Tunisia';
 
 @Component({
   selector: 'app-product-detail',
   standalone: true,
-  imports: [CommonModule, RouterModule, NavBarComponent, FooterComponent],
+  imports: [CommonModule, RouterModule, NavBarComponent, FooterComponent, PriceHistoryChartComponent],
   templateUrl: './product-detail.component.html',
   styleUrl: './product-detail.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush
@@ -47,8 +46,6 @@ export class ProductDetailComponent implements OnInit, OnDestroy {
   private readonly metaService = inject(Meta);
   private readonly notificationService = inject(NotificationService);
   private readonly destroyRef = inject(DestroyRef);
-
-  readonly historyPresets: readonly number[] = [7, 30, 90, 365];
 
   readonly activeProductId = signal<number | null>(null);
   readonly linkCopied = signal<boolean>(false);
@@ -90,16 +87,6 @@ export class ProductDetailComponent implements OnInit, OnDestroy {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://techscanner.tn';
     return buildProductDetailUrl(origin, id, this.bll.detailHistoryDays(), this.product()?.title);
   });
-
-  readonly chartData = computed<PriceChartData>(() =>
-    buildPriceChartGeometry(this.bll.detailPriceHistory(), this.bll.detailHistoryDays())
-  );
-
-  readonly chronologicalHistory = computed<PriceHistoryDto[]>(() =>
-    [...this.bll.detailPriceHistory()].sort(
-      (a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime()
-    )
-  );
 
   readonly parsedSpecs = computed<ProductSpecEntry[]>(() =>
     parseSpecifications(this.product()?.specifications)

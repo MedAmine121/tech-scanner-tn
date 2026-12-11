@@ -41,16 +41,55 @@ export interface ProductSpecEntry {
   value: string;
 }
 
+export interface PriceHistoryTimeframe {
+  days: number;
+  label: string;
+  description: string;
+}
+
+export const PRICE_HISTORY_TIMEFRAMES: readonly PriceHistoryTimeframe[] = [
+  { days: 7, label: '7D', description: 'Last 7 days' },
+  { days: 30, label: '30D', description: 'Last 30 days' },
+  { days: 90, label: '90D', description: 'Last 90 days' },
+  { days: 180, label: '6M', description: 'Last 6 months' },
+  { days: 365, label: '1Y', description: 'Last 12 months' }
+];
+
+export interface PriceChartPoint {
+  id: number;
+  x: number;
+  y: number;
+  ts: number;
+  recordedAt: string;
+  finalPrice: number;
+  regularPrice: number;
+  isInStock: boolean;
+  retailerCode: string;
+  retailerName: string;
+  color: string;
+}
+
 export interface PriceChartSeries {
   retailerCode: string;
   retailerName: string;
   color: string;
+  visible: boolean;
   points: string;
+  linePath: string;
+  stepPath: string;
+  trailingTailPath: string;
+  areaPath: string;
+  dataPoints: PriceChartPoint[];
   lastX: number;
   lastY: number;
+  firstPrice: number;
   latestPrice: number;
+  priceChange: number;
+  priceChangePercent: number;
   minPrice: number;
   maxPrice: number;
+  isInStock: boolean;
+  sampleCount: number;
 }
 
 export interface PriceChartYTick {
@@ -58,15 +97,56 @@ export interface PriceChartYTick {
   label: string;
 }
 
+export interface PriceChartXTick {
+  x: number;
+  label: string;
+  anchor: 'start' | 'middle' | 'end';
+}
+
+export interface PriceChartSnapshotEntry {
+  retailerCode: string;
+  retailerName: string;
+  color: string;
+  x: number;
+  y: number;
+  finalPrice: number;
+  regularPrice: number;
+  isInStock: boolean;
+  recordedAt: string;
+  isCarriedForward: boolean;
+  isCheapestAtTimestamp: boolean;
+}
+
+export interface PriceChartSnapshot {
+  ts: number;
+  x: number;
+  dateLabel: string;
+  entries: PriceChartSnapshotEntry[];
+}
+
 export interface PriceChartData {
   hasData: boolean;
+  width: number;
+  height: number;
+  plotLeft: number;
+  plotRight: number;
+  plotTop: number;
+  plotBottom: number;
+  minTs: number;
+  maxTs: number;
   pointCount: number;
+  visibleSeriesCount: number;
   minPrice: number;
   maxPrice: number;
   avgPrice: number;
+  cheapestRetailerCode: string | null;
+  cheapestLatestPrice: number;
+  spreadAmount: number;
   startDateLabel: string;
   endDateLabel: string;
   yTicks: PriceChartYTick[];
+  xTicks: PriceChartXTick[];
+  timestamps: number[];
   series: PriceChartSeries[];
 }
 
@@ -184,7 +264,7 @@ export function parseSpecifications(raw: string | null | undefined): ProductSpec
   return [{ key: 'SPECIFICATIONS', value: trimmed }];
 }
 
-function getRetailerChartColor(retailerCode: string): string {
+export function getRetailerChartColor(retailerCode: string): string {
   const code = retailerCode.toUpperCase();
   if (code.includes('MYTEK')) return '#ef4444';
   if (code.includes('TUNISIANET')) return '#f59e0b';
@@ -192,19 +272,43 @@ function getRetailerChartColor(retailerCode: string): string {
   return '#38bdf8';
 }
 
+function getRetailerCodeKey(point: PriceHistoryDto): string {
+  return (point.retailerCode || point.retailerName || 'STORE').toUpperCase();
+}
+
+function formatTickPrice(value: number, span: number): string {
+  if (span === 0) {
+    const decimals = Number.isInteger(value) || value >= 20 ? 0 : 2;
+    return `${value.toFixed(decimals)} DT`;
+  }
+  const decimals = span < 2 ? 2 : span < 20 ? 1 : 0;
+  return `${value.toFixed(decimals)} DT`;
+}
+
 export function buildPriceChartGeometry(
   history: PriceHistoryDto[],
   days: number = 30,
   nowMs: number = Date.now(),
-  width: number = 720,
-  height: number = 220
+  width: number = 760,
+  height: number = 250,
+  hiddenRetailers?: ReadonlySet<string>
 ): PriceChartData {
+  const padLeft = 72;
+  const padRight = 20;
+  const padTop = 18;
+  const padBottom = 30;
+  const plotW = Math.max(40, width - padLeft - padRight);
+  const plotH = Math.max(40, height - padTop - padBottom);
+  const plotRight = padLeft + plotW;
+  const plotBottom = padTop + plotH;
+
   const cleanDays = normalizeHistoryDays(days, 30);
   const cutoff = nowMs - cleanDays * 24 * 60 * 60 * 1000;
   const valid = history
     .map(point => ({
       point,
-      ts: new Date(point.recordedAt).getTime()
+      ts: new Date(point.recordedAt).getTime(),
+      code: getRetailerCodeKey(point)
     }))
     .filter(entry => !Number.isNaN(entry.ts) && entry.ts >= cutoff && entry.point.finalPrice > 0)
     .sort((a, b) => a.ts - b.ts);
@@ -212,32 +316,48 @@ export function buildPriceChartGeometry(
   if (valid.length === 0) {
     return {
       hasData: false,
+      width,
+      height,
+      plotLeft: padLeft,
+      plotRight,
+      plotTop: padTop,
+      plotBottom,
+      minTs: 0,
+      maxTs: 0,
       pointCount: 0,
+      visibleSeriesCount: 0,
       minPrice: 0,
       maxPrice: 0,
       avgPrice: 0,
+      cheapestRetailerCode: null,
+      cheapestLatestPrice: 0,
+      spreadAmount: 0,
       startDateLabel: '',
       endDateLabel: '',
       yTicks: [],
+      xTicks: [],
+      timestamps: [],
       series: []
     };
   }
 
-  const padLeft = 64;
-  const padRight = 18;
-  const padTop = 18;
-  const padBottom = 26;
-  const plotW = Math.max(40, width - padLeft - padRight);
-  const plotH = Math.max(40, height - padTop - padBottom);
+  const visibleEntries = hiddenRetailers && hiddenRetailers.size > 0
+    ? valid.filter(entry => !hiddenRetailers.has(entry.code))
+    : valid;
+  const statsSource = visibleEntries.length > 0 ? visibleEntries : valid;
 
-  const prices = valid.map(v => v.point.finalPrice);
+  const prices = statsSource.map(v => v.point.finalPrice);
   const minPrice = Math.min(...prices);
   const maxPrice = Math.max(...prices);
   const avgPrice = prices.reduce((acc, val) => acc + val, 0) / prices.length;
-  const minTs = valid[0].ts;
-  const maxTs = valid[valid.length - 1].ts;
+  const minTs = statsSource[0].ts;
+  const maxTs = statsSource[statsSource.length - 1].ts;
   const tsSpan = maxTs - minTs;
   const priceSpan = maxPrice - minPrice;
+
+  const domainMin = priceSpan > 0 ? Math.max(0, minPrice - priceSpan * 0.08) : minPrice;
+  const domainMax = priceSpan > 0 ? maxPrice + priceSpan * 0.08 : maxPrice;
+  const domainSpan = domainMax - domainMin;
 
   const mapX = (ts: number): number => {
     if (tsSpan === 0) {
@@ -247,73 +367,270 @@ export function buildPriceChartGeometry(
   };
 
   const mapY = (price: number): number => {
-    if (priceSpan === 0) {
+    if (domainSpan === 0) {
       return padTop + plotH / 2;
     }
-    return padTop + ((maxPrice - price) / priceSpan) * plotH;
+    return padTop + ((domainMax - price) / domainSpan) * plotH;
   };
 
-  const yTicks: PriceChartYTick[] = priceSpan === 0
-    ? [{ y: Number((padTop + plotH / 2).toFixed(1)), label: `${minPrice.toFixed(0)} DT` }]
-    : [
-        { y: Number(padTop.toFixed(1)), label: `${maxPrice.toFixed(0)} DT` },
-        { y: Number((padTop + plotH / 2).toFixed(1)), label: `${((maxPrice + minPrice) / 2).toFixed(0)} DT` },
-        { y: Number((padTop + plotH).toFixed(1)), label: `${minPrice.toFixed(0)} DT` }
-      ];
+  const yTicks: PriceChartYTick[] = domainSpan === 0
+    ? [{ y: Number((padTop + plotH / 2).toFixed(1)), label: formatTickPrice(minPrice, 0) }]
+    : [0, 1 / 3, 2 / 3, 1].map(t => ({
+        y: Number((padTop + t * plotH).toFixed(1)),
+        label: formatTickPrice(domainMax - t * domainSpan, domainSpan)
+      }));
 
-  const grouped = new Map<string, { retailerName: string; items: Array<{ ts: number; price: number }> }>();
+  const crossesYear = new Date(minTs).getFullYear() !== new Date(maxTs).getFullYear();
+  const dateFmt = new Intl.DateTimeFormat(
+    'fr-TN',
+    crossesYear ? { day: '2-digit', month: 'short', year: '2-digit' } : { day: '2-digit', month: 'short' }
+  );
+
+  const xTicks: PriceChartXTick[] = tsSpan === 0
+    ? [
+        {
+          x: Number((padLeft + plotW / 2).toFixed(1)),
+          label: dateFmt.format(new Date(minTs)),
+          anchor: 'middle'
+        }
+      ]
+    : (tsSpan >= 4 * 24 * 60 * 60 * 1000 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1]).map(ratio => ({
+        x: Number((padLeft + ratio * plotW).toFixed(1)),
+        label: dateFmt.format(new Date(minTs + ratio * tsSpan)),
+        anchor: ratio === 0 ? 'start' : ratio === 1 ? 'end' : 'middle'
+      }));
+
+  const grouped = new Map<
+    string,
+    { retailerName: string; items: Array<{ point: PriceHistoryDto; ts: number }> }
+  >();
   for (const entry of valid) {
-    const code = (entry.point.retailerCode || entry.point.retailerName || 'STORE').toUpperCase();
-    const existing = grouped.get(code);
+    const existing = grouped.get(entry.code);
     if (existing) {
-      existing.items.push({ ts: entry.ts, price: entry.point.finalPrice });
+      existing.items.push({ point: entry.point, ts: entry.ts });
     } else {
-      grouped.set(code, {
-        retailerName: entry.point.retailerName || code,
-        items: [{ ts: entry.ts, price: entry.point.finalPrice }]
+      grouped.set(entry.code, {
+        retailerName: entry.point.retailerName || entry.code,
+        items: [{ point: entry.point, ts: entry.ts }]
       });
     }
   }
 
   const series: PriceChartSeries[] = [];
   for (const [retailerCode, group] of grouped.entries()) {
-    const coords = group.items.map(item => ({
+    const color = getRetailerChartColor(retailerCode);
+    const visible = !hiddenRetailers?.has(retailerCode);
+    const dataPoints: PriceChartPoint[] = group.items.map(item => ({
+      id: item.point.id,
       x: Number(mapX(item.ts).toFixed(1)),
-      y: Number(mapY(item.price).toFixed(1)),
-      price: item.price
+      y: Number(mapY(item.point.finalPrice).toFixed(1)),
+      ts: item.ts,
+      recordedAt: item.point.recordedAt,
+      finalPrice: item.point.finalPrice,
+      regularPrice: item.point.regularPrice,
+      isInStock: item.point.isInStock,
+      retailerCode,
+      retailerName: group.retailerName,
+      color
     }));
 
-    const points = coords.length === 1
-      ? `${padLeft.toFixed(1)},${coords[0].y} ${(padLeft + plotW).toFixed(1)},${coords[0].y}`
-      : coords.map(c => `${c.x},${c.y}`).join(' ');
+    let points: string;
+    let linePath: string;
+    let stepPath: string;
+    let trailingTailPath = '';
+    let areaPath = '';
 
-    const last = coords[coords.length - 1];
-    const seriesPrices = group.items.map(i => i.price);
+    if (dataPoints.length === 1) {
+      const only = dataPoints[0];
+      if (tsSpan === 0) {
+        points = `${padLeft.toFixed(1)},${only.y} ${plotRight.toFixed(1)},${only.y}`;
+        linePath = `M ${padLeft.toFixed(1)},${only.y} L ${plotRight.toFixed(1)},${only.y}`;
+        stepPath = linePath;
+        areaPath = `M ${padLeft.toFixed(1)},${only.y} H ${plotRight.toFixed(1)} V ${plotBottom.toFixed(1)} H ${padLeft.toFixed(1)} Z`;
+      } else {
+        points = `${only.x},${only.y} ${plotRight.toFixed(1)},${only.y}`;
+        linePath = `M ${only.x},${only.y}`;
+        stepPath = linePath;
+        if (only.x < plotRight) {
+          trailingTailPath = `M ${only.x},${only.y} H ${plotRight.toFixed(1)}`;
+        }
+      }
+    } else {
+      points = dataPoints.map(c => `${c.x},${c.y}`).join(' ');
+      linePath = dataPoints.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x},${c.y}`).join(' ');
+      stepPath = dataPoints
+        .map((c, idx) => (idx === 0 ? `M ${c.x},${c.y}` : `H ${c.x} V ${c.y}`))
+        .join(' ');
+      const lastPt = dataPoints[dataPoints.length - 1];
+      if (lastPt.x < plotRight) {
+        trailingTailPath = `M ${lastPt.x},${lastPt.y} H ${plotRight.toFixed(1)}`;
+      }
+      areaPath = `${stepPath} V ${plotBottom.toFixed(1)} H ${dataPoints[0].x} Z`;
+    }
+
+    const firstPt = dataPoints[0];
+    const lastPt = dataPoints[dataPoints.length - 1];
+    const seriesPrices = group.items.map(i => i.point.finalPrice);
+    const priceChange = lastPt.finalPrice - firstPt.finalPrice;
+    const priceChangePercent = firstPt.finalPrice > 0 ? (priceChange / firstPt.finalPrice) * 100 : 0;
 
     series.push({
       retailerCode,
       retailerName: group.retailerName,
-      color: getRetailerChartColor(retailerCode),
+      color,
+      visible,
       points,
-      lastX: coords.length === 1 ? Number((padLeft + plotW).toFixed(1)) : last.x,
-      lastY: last.y,
-      latestPrice: last.price,
+      linePath,
+      stepPath,
+      trailingTailPath,
+      areaPath,
+      dataPoints,
+      lastX: dataPoints.length === 1 && tsSpan === 0 ? Number(plotRight.toFixed(1)) : lastPt.x,
+      lastY: lastPt.y,
+      firstPrice: firstPt.finalPrice,
+      latestPrice: lastPt.finalPrice,
+      priceChange,
+      priceChangePercent,
       minPrice: Math.min(...seriesPrices),
-      maxPrice: Math.max(...seriesPrices)
+      maxPrice: Math.max(...seriesPrices),
+      isInStock: lastPt.isInStock,
+      sampleCount: dataPoints.length
     });
   }
 
-  const fmt = new Intl.DateTimeFormat('fr-TN', { day: '2-digit', month: 'short' });
+  const visibleSeries = series.filter(s => s.visible);
+  const timestamps = Array.from(
+    new Set(visibleSeries.flatMap(s => s.dataPoints.map(p => p.ts)))
+  ).sort((a, b) => a - b);
+
+  let cheapestRetailerCode: string | null = null;
+  let cheapestLatestPrice = 0;
+  let spreadAmount = 0;
+
+  if (visibleSeries.length > 0) {
+    const sortedByLatest = [...visibleSeries].sort((a, b) => a.latestPrice - b.latestPrice);
+    cheapestRetailerCode = sortedByLatest[0].retailerCode;
+    cheapestLatestPrice = sortedByLatest[0].latestPrice;
+    if (sortedByLatest.length >= 2) {
+      spreadAmount = sortedByLatest[sortedByLatest.length - 1].latestPrice - cheapestLatestPrice;
+    }
+  }
+
   return {
     hasData: true,
-    pointCount: valid.length,
-    minPrice,
-    maxPrice,
-    avgPrice,
-    startDateLabel: fmt.format(new Date(minTs)),
-    endDateLabel: fmt.format(new Date(maxTs)),
+    width,
+    height,
+    plotLeft: padLeft,
+    plotRight,
+    plotTop: padTop,
+    plotBottom,
+    minTs,
+    maxTs,
+    pointCount: visibleEntries.length,
+    visibleSeriesCount: visibleSeries.length,
+    minPrice: visibleEntries.length > 0 ? minPrice : 0,
+    maxPrice: visibleEntries.length > 0 ? maxPrice : 0,
+    avgPrice: visibleEntries.length > 0 ? avgPrice : 0,
+    cheapestRetailerCode,
+    cheapestLatestPrice,
+    spreadAmount,
+    startDateLabel: dateFmt.format(new Date(minTs)),
+    endDateLabel: dateFmt.format(new Date(maxTs)),
     yTicks,
+    xTicks,
+    timestamps,
     series
+  };
+}
+
+export function buildPriceChartSnapshot(
+  chart: PriceChartData,
+  targetTs: number
+): PriceChartSnapshot | null {
+  if (!chart.hasData || chart.timestamps.length === 0) {
+    return null;
+  }
+
+  let snapTs = chart.timestamps[0];
+  let bestDist = Math.abs(snapTs - targetTs);
+  for (let i = 1; i < chart.timestamps.length; i++) {
+    const candidate = chart.timestamps[i];
+    const dist = Math.abs(candidate - targetTs);
+    if (dist < bestDist) {
+      bestDist = dist;
+      snapTs = candidate;
+    }
+  }
+
+  const tsSpan = chart.maxTs - chart.minTs;
+  const plotW = chart.plotRight - chart.plotLeft;
+  const x = tsSpan === 0
+    ? Number((chart.plotLeft + plotW / 2).toFixed(1))
+    : Number((chart.plotLeft + ((snapTs - chart.minTs) / tsSpan) * plotW).toFixed(1));
+
+  const rawEntries: PriceChartSnapshotEntry[] = [];
+  for (const s of chart.series) {
+    if (!s.visible || s.dataPoints.length === 0) {
+      continue;
+    }
+
+    let exact: PriceChartPoint | null = null;
+    let carried: PriceChartPoint | null = null;
+    for (const pt of s.dataPoints) {
+      if (pt.ts === snapTs) {
+        exact = pt;
+      } else if (pt.ts < snapTs) {
+        carried = pt;
+      } else {
+        break;
+      }
+    }
+
+    const chosen = exact ?? carried;
+    if (!chosen) {
+      continue;
+    }
+
+    rawEntries.push({
+      retailerCode: s.retailerCode,
+      retailerName: s.retailerName,
+      color: s.color,
+      x: exact ? exact.x : x,
+      y: chosen.y,
+      finalPrice: chosen.finalPrice,
+      regularPrice: chosen.regularPrice,
+      isInStock: chosen.isInStock,
+      recordedAt: chosen.recordedAt,
+      isCarriedForward: exact === null,
+      isCheapestAtTimestamp: false
+    });
+  }
+
+  if (rawEntries.length === 0) {
+    return null;
+  }
+
+  const lowestPrice = Math.min(...rawEntries.map(e => e.finalPrice));
+  const entries = rawEntries
+    .map(e => ({
+      ...e,
+      isCheapestAtTimestamp: e.finalPrice === lowestPrice
+    }))
+    .sort((a, b) => a.finalPrice - b.finalPrice);
+
+  const dateLabel = new Intl.DateTimeFormat('fr-TN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(new Date(snapTs));
+
+  return {
+    ts: snapTs,
+    x,
+    dateLabel,
+    entries
   };
 }
 
@@ -424,6 +741,7 @@ export class ProductBLLService {
   readonly detailError = signal<string | null>(null);
   private detailRequestSeq = 0;
   private detailHistoryRequestSeq = 0;
+  private modalHistoryRequestSeq = 0;
 
   // Market overview & live landing / ticker state
   readonly marketOverview = signal<MarketOverviewDto | null>(null);
@@ -607,29 +925,43 @@ export class ProductBLLService {
 
   selectProduct(product: ProductComparisonDto): void {
     this.selectedProduct.set(product);
-    this.loadPriceHistory(product.id);
+    this.selectedPriceHistory.set([]);
+    this.loadPriceHistory(product.id, 30);
   }
 
   loadPriceHistory(id: number, days?: number): void {
-    if (days !== undefined) {
-      this.historyDays.set(days);
-    }
+    const targetDays = normalizeHistoryDays(days ?? this.historyDays(), 30);
+    this.historyDays.set(targetDays);
 
+    const requestSeq = ++this.modalHistoryRequestSeq;
     this.loadingHistory.set(true);
-    this.selectedPriceHistory.set([]);
 
-    this.dal.getPriceHistory$(id, this.historyDays())
-      .pipe(finalize(() => this.loadingHistory.set(false)))
+    this.dal.getPriceHistory$(id, targetDays)
+      .pipe(
+        finalize(() => {
+          if (requestSeq === this.modalHistoryRequestSeq) {
+            this.loadingHistory.set(false);
+          }
+        })
+      )
       .subscribe({
-        next: history => this.selectedPriceHistory.set(history || []),
+        next: history => {
+          if (requestSeq === this.modalHistoryRequestSeq) {
+            this.selectedPriceHistory.set(history || []);
+          }
+        },
         error: err => {
-          console.error('Error fetching price history:', err);
-          this.selectedPriceHistory.set([]);
+          if (requestSeq === this.modalHistoryRequestSeq) {
+            console.error('Error fetching price history:', err);
+            this.selectedPriceHistory.set([]);
+          }
         }
       });
   }
 
   closeSelectedProduct(): void {
+    this.modalHistoryRequestSeq++;
+    this.loadingHistory.set(false);
     this.selectedProduct.set(null);
     this.selectedPriceHistory.set([]);
   }

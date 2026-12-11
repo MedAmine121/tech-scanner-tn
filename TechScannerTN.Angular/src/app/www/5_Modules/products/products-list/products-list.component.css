@@ -1115,61 +1115,6 @@
   background: var(--amber-hover, #fbbf24);
 }
 
-/* History Timeline */
-.history-timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  border-left: 1px solid var(--amber, #f59e0b);
-  margin-left: 0.5rem;
-  padding-left: 1rem;
-}
-
-.timeline-entry {
-  position: relative;
-}
-
-.timeline-marker {
-  position: absolute;
-  left: -1.32rem;
-  top: 4px;
-  width: 8px;
-  height: 8px;
-  background: var(--amber, #f59e0b);
-}
-
-.timeline-header {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin-bottom: 0.15rem;
-}
-
-.timeline-store {
-  font-size: 0.7rem;
-  font-weight: 700;
-  padding: 0.1rem 0.35rem;
-}
-
-.timeline-date {
-  font-size: 0.7rem;
-  color: var(--muted, #8a8a8a);
-}
-
-.timeline-body {
-  font-size: 0.76rem;
-  color: var(--text, #e5e5e5);
-}
-
-.timeline-stock.in { color: var(--green, #22c55e); }
-.timeline-stock.out { color: var(--red, #ef4444); }
-
-.history-loading,
-.history-empty {
-  font-size: 0.75rem;
-  color: var(--muted, #8a8a8a);
-}
-
 .modal-footer {
   padding: 0.8rem 1.25rem;
   background: var(--surface-alt, #161616);

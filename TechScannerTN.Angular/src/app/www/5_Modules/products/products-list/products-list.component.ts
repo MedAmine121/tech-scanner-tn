@@ -5,6 +5,7 @@ import { ActivatedRoute, ParamMap, Router, RouterModule } from '@angular/router'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NavBarComponent } from '../../shared/nav-bar-component/nav-bar-component';
 import { FooterComponent } from '../../shared/footer-component/footer-component';
+import { PriceHistoryChartComponent } from '../price-history-chart/price-history-chart.component';
 import { ProductBLLService, normalizePriceRange } from '../../../4_BLL/product-bll.service';
 import { ProductComparisonDto, RetailerOfferDto } from '../../../2_Models/products/product-comparison.model';
 
@@ -23,7 +24,7 @@ function parseOptionalFloat(raw: string | null): number | null {
 @Component({
   selector: 'app-products-list',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterModule, NavBarComponent, FooterComponent],
+  imports: [CommonModule, FormsModule, RouterModule, NavBarComponent, FooterComponent, PriceHistoryChartComponent],
   templateUrl: './products-list.component.html',
   styleUrl: './products-list.component.css',
   changeDetection: ChangeDetectionStrategy.OnPush
@@ -176,6 +177,12 @@ export class ProductsListComponent implements OnInit {
       this.syncQueryParamsToUrl();
       window.scrollTo({ top: 300, behavior: 'smooth' });
     }
+  }
+
+  onSelectModalHistoryDays(days: number): void {
+    const selected = this.bll.selectedProduct();
+    if (!selected) return;
+    this.bll.loadPriceHistory(selected.id, days);
   }
 
   private applyRouteQueryParams(params: ParamMap): void {

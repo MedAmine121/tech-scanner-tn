@@ -2,6 +2,7 @@ import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
 import {
   buildPriceChartGeometry,
+  buildPriceChartSnapshot,
   buildProductDetailUrl,
   buildProductSlug,
   buildSparklinePoints,
@@ -268,5 +269,223 @@ describe('ProductBLLService live data helpers', () => {
     expect(chart.avgPrice).toBe(1300);
     expect(chart.series).toHaveLength(2);
     expect(chart.series.map(s => s.retailerCode)).toEqual(['MYTEK', 'TUNISIANET']);
+  });
+
+  it('buildPriceChartGeometry builds stepPath, linePath, trailingTailPath, xTicks, yTicks, and spread across 3 retailers', () => {
+    const now = new Date('2026-11-30T12:00:00Z').getTime();
+    const history: PriceHistoryDto[] = [
+      {
+        id: 1,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1600,
+        finalPrice: 1500,
+        isInStock: true,
+        recordedAt: '2026-11-05T12:00:00Z'
+      },
+      {
+        id: 2,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1600,
+        finalPrice: 1350,
+        isInStock: true,
+        recordedAt: '2026-11-20T12:00:00Z'
+      },
+      {
+        id: 3,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1550,
+        finalPrice: 1450,
+        isInStock: true,
+        recordedAt: '2026-11-10T12:00:00Z'
+      },
+      {
+        id: 4,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1550,
+        finalPrice: 1480,
+        isInStock: false,
+        recordedAt: '2026-11-28T12:00:00Z'
+      },
+      {
+        id: 5,
+        retailerId: 3,
+        retailerName: 'SpaceNet',
+        retailerCode: 'SPACENET',
+        regularPrice: 1420,
+        finalPrice: 1420,
+        isInStock: true,
+        recordedAt: '2026-11-15T12:00:00Z'
+      }
+    ];
+
+    const chart = buildPriceChartGeometry(history, 30, now);
+    expect(chart.hasData).toBe(true);
+    expect(chart.visibleSeriesCount).toBe(3);
+    expect(chart.series.map(s => s.retailerCode)).toEqual(['MYTEK', 'TUNISIANET', 'SPACENET']);
+    expect(chart.cheapestRetailerCode).toBe('MYTEK');
+    expect(chart.cheapestLatestPrice).toBe(1350);
+    expect(chart.spreadAmount).toBe(130);
+    expect(chart.xTicks.length).toBeGreaterThanOrEqual(3);
+    expect(chart.yTicks).toHaveLength(4);
+    expect(new Set(chart.yTicks.map(t => t.label)).size).toBe(4);
+
+    const mytek = chart.series[0];
+    expect(mytek.stepPath).toMatch(/^M .+ H .+ V .+$/);
+    expect(mytek.linePath).toMatch(/^M .+ L .+$/);
+    expect(mytek.trailingTailPath).toMatch(/^M .+ H .+$/);
+    expect(mytek.priceChange).toBe(-150);
+    expect(mytek.priceChangePercent).toBeCloseTo(-10, 5);
+    expect(mytek.isInStock).toBe(true);
+
+    const tunisianet = chart.series[1];
+    expect(tunisianet.trailingTailPath).toBe('');
+    expect(tunisianet.isInStock).toBe(false);
+
+    const spacenet = chart.series[2];
+    expect(spacenet.sampleCount).toBe(1);
+    expect(spacenet.trailingTailPath).toMatch(/^M .+ H .+$/);
+  });
+
+  it('buildPriceChartGeometry respects hiddenRetailers and handles all-hidden without NaN', () => {
+    const now = new Date('2026-11-30T12:00:00Z').getTime();
+    const history: PriceHistoryDto[] = [
+      {
+        id: 1,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1500,
+        finalPrice: 1400,
+        isInStock: true,
+        recordedAt: '2026-11-10T12:00:00Z'
+      },
+      {
+        id: 2,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1200,
+        finalPrice: 1100,
+        isInStock: true,
+        recordedAt: '2026-11-20T12:00:00Z'
+      }
+    ];
+
+    const partial = buildPriceChartGeometry(history, 30, now, 760, 250, new Set(['MYTEK']));
+    expect(partial.visibleSeriesCount).toBe(1);
+    expect(partial.series[0].visible).toBe(false);
+    expect(partial.series[1].visible).toBe(true);
+    expect(partial.minPrice).toBe(1100);
+    expect(partial.maxPrice).toBe(1100);
+    expect(partial.avgPrice).toBe(1100);
+    expect(partial.spreadAmount).toBe(0);
+
+    const allHidden = buildPriceChartGeometry(history, 30, now, 760, 250, new Set(['MYTEK', 'TUNISIANET']));
+    expect(allHidden.hasData).toBe(true);
+    expect(allHidden.visibleSeriesCount).toBe(0);
+    expect(allHidden.pointCount).toBe(0);
+    expect(Number.isNaN(allHidden.minPrice)).toBe(false);
+    expect(allHidden.yTicks.every(t => !Number.isNaN(t.y))).toBe(true);
+  });
+
+  it('buildPriceChartGeometry handles single-point and same-timestamp edge cases cleanly', () => {
+    const now = new Date('2026-11-30T12:00:00Z').getTime();
+    const sameTsHistory: PriceHistoryDto[] = [
+      {
+        id: 1,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1300,
+        finalPrice: 1300,
+        isInStock: true,
+        recordedAt: '2026-11-25T12:00:00Z'
+      },
+      {
+        id: 2,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1300,
+        finalPrice: 1300,
+        isInStock: true,
+        recordedAt: '2026-11-25T12:00:00Z'
+      }
+    ];
+
+    const chart = buildPriceChartGeometry(sameTsHistory, 30, now);
+    expect(chart.hasData).toBe(true);
+    expect(chart.xTicks).toHaveLength(1);
+    expect(chart.yTicks).toHaveLength(1);
+    for (const s of chart.series) {
+      expect(Number.isFinite(s.lastX)).toBe(true);
+      expect(Number.isFinite(s.lastY)).toBe(true);
+      expect(s.dataPoints.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))).toBe(true);
+    }
+  });
+
+  it('buildPriceChartSnapshot snaps to nearest timestamp, carries forward prices, and marks cheapest', () => {
+    const now = new Date('2026-11-30T12:00:00Z').getTime();
+    const t1 = '2026-11-05T12:00:00Z';
+    const t2 = '2026-11-15T12:00:00Z';
+    const t3 = '2026-11-25T12:00:00Z';
+    const history: PriceHistoryDto[] = [
+      {
+        id: 1,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1500,
+        finalPrice: 1450,
+        isInStock: true,
+        recordedAt: t1
+      },
+      {
+        id: 2,
+        retailerId: 2,
+        retailerName: 'TunisiaNet',
+        retailerCode: 'TUNISIANET',
+        regularPrice: 1400,
+        finalPrice: 1380,
+        isInStock: true,
+        recordedAt: t2
+      },
+      {
+        id: 3,
+        retailerId: 1,
+        retailerName: 'MyTek',
+        retailerCode: 'MYTEK',
+        regularPrice: 1500,
+        finalPrice: 1320,
+        isInStock: true,
+        recordedAt: t3
+      }
+    ];
+
+    const chart = buildPriceChartGeometry(history, 30, now);
+    const snapMid = buildPriceChartSnapshot(chart, new Date(t2).getTime() + 1000);
+    expect(snapMid).not.toBeNull();
+    expect(snapMid!.ts).toBe(new Date(t2).getTime());
+    expect(snapMid!.entries).toHaveLength(2);
+    expect(snapMid!.entries[0]).toMatchObject({
+      retailerCode: 'TUNISIANET',
+      finalPrice: 1380,
+      isCarriedForward: false,
+      isCheapestAtTimestamp: true
+    });
+    expect(snapMid!.entries[1]).toMatchObject({
+      retailerCode: 'MYTEK',
+      finalPrice: 1450,
+      isCarriedForward: true,
+      isCheapestAtTimestamp: false
+    });
   });
 });

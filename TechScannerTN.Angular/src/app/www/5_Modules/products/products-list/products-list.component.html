@@ -562,32 +562,15 @@
 
           <!-- Price History Section -->
           <div class="history-section">
-            <h3 class="table-heading">02 // PRICE HISTORY TAPE</h3>
-            @if (bll.loadingHistory()) {
-              <p class="history-loading">LOADING PRICE LOG...</p>
-            } @else if (bll.selectedPriceHistory().length === 0) {
-              <p class="history-empty">NO HISTORICAL CHANGES RECORDED YET // TRACKING ACTIVE</p>
-            } @else {
-              <div class="history-timeline">
-                @for (h of bll.selectedPriceHistory(); track h.id) {
-                  <div class="timeline-entry">
-                    <div class="timeline-marker"></div>
-                    <div class="timeline-content">
-                      <div class="timeline-header">
-                        <span class="timeline-store" [ngClass]="getStoreBadgeClass(h.retailerCode)">{{ h.retailerName }}</span>
-                        <span class="timeline-date">{{ formatDate(h.recordedAt) }}</span>
-                      </div>
-                      <div class="timeline-body">
-                        RECORDED_ASK: <strong>{{ h.finalPrice | number:'1.3-3' }} DT</strong>
-                        <span class="timeline-stock" [class.in]="h.isInStock" [class.out]="!h.isInStock">
-                          [{{ h.isInStock ? 'IN_STOCK' : 'OUT_OF_STOCK' }}]
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                }
-              </div>
-            }
+            <app-price-history-chart
+              [history]="bll.selectedPriceHistory()"
+              [selectedDays]="bll.historyDays()"
+              [loading]="bll.loadingHistory()"
+              [productTitle]="sel.title"
+              heading="02 // PRICE HISTORY TELEMETRY"
+              [compact]="true"
+              (timeframeChange)="onSelectModalHistoryDays($event)"
+            />
           </div>
         </div>
 

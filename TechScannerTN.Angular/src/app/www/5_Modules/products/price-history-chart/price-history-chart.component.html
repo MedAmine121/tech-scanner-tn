@@ -1,0 +1,343 @@
+<div class="phc-wrapper" [class.phc-compact]="compact()">
+  <div class="phc-header">
+    <div class="phc-title-group">
+      <h2 class="phc-title">{{ heading() }} ({{ selectedDays() }}D)</h2>
+      @if (loading() && chartData().hasData) {
+        <span class="phc-sync-badge">[SYNCING...]</span>
+      }
+    </div>
+
+    <div class="phc-controls">
+      <div class="phc-mode-group" role="group" aria-label="Chart curve mode">
+        <button
+          type="button"
+          class="phc-ctrl-btn"
+          [class.active]="chartMode() === 'step'"
+          [attr.aria-pressed]="chartMode() === 'step'"
+          (click)="setChartMode('step')"
+        >
+          [STEP]
+        </button>
+        <button
+          type="button"
+          class="phc-ctrl-btn"
+          [class.active]="chartMode() === 'line'"
+          [attr.aria-pressed]="chartMode() === 'line'"
+          (click)="setChartMode('line')"
+        >
+          [LINE]
+        </button>
+      </div>
+
+      <div class="phc-timeframe-tabs" role="group" aria-label="Price history timeframe">
+        @for (tf of timeframes; track tf.days) {
+          <button
+            type="button"
+            class="phc-tab-btn"
+            [class.active]="selectedDays() === tf.days"
+            [attr.aria-pressed]="selectedDays() === tf.days"
+            [title]="tf.description"
+            (click)="onSelectTimeframe(tf.days)"
+          >
+            [{{ tf.label }}]
+          </button>
+        }
+      </div>
+    </div>
+  </div>
+
+  @if (loading() && !chartData().hasData) {
+    <div class="phc-empty-box">SYNCING {{ selectedDays() }}-DAY PRICE TELEMETRY...</div>
+  } @else if (!chartData().hasData) {
+    <div class="phc-empty-box">
+      NO HISTORICAL PRICE CHANGES RECORDED IN THE LAST {{ selectedDays() }} DAYS // MONITORING ACTIVE
+    </div>
+  } @else {
+    <div class="phc-panel">
+      <div class="phc-stats-bar">
+        <span>WINDOW_MIN: <strong class="val-green">{{ chartData().minPrice | number:'1.3-3' }} DT</strong></span>
+        <span>WINDOW_AVG: <strong class="val-amber">{{ chartData().avgPrice | number:'1.3-3' }} DT</strong></span>
+        <span>WINDOW_MAX: <strong class="val-red">{{ chartData().maxPrice | number:'1.3-3' }} DT</strong></span>
+        @if (chartData().spreadAmount > 0) {
+          <span>STORE_SPREAD: <strong class="val-amber">{{ chartData().spreadAmount | number:'1.3-3' }} DT</strong></span>
+        }
+        <span>SAMPLES: <strong>{{ chartData().pointCount }}</strong></span>
+        <span>STORES: <strong>{{ chartData().visibleSeriesCount }}/{{ chartData().series.length }}</strong></span>
+      </div>
+
+      <div class="phc-svg-wrap">
+        <div class="phc-stage">
+          <svg
+            class="phc-svg"
+            [attr.viewBox]="'0 0 ' + chartData().width + ' ' + chartData().height"
+            preserveAspectRatio="xMidYMid meet"
+            role="img"
+            [attr.aria-label]="selectedDays() + '-day multi-retailer price history chart' + (productTitle() ? ' for ' + productTitle() : '')"
+          >
+            <defs>
+              @for (series of chartData().series; track series.retailerCode) {
+                <linearGradient
+                  [attr.id]="chartUid + '-grad-' + series.retailerCode"
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" [attr.stop-color]="series.color" stop-opacity="0.24" />
+                  <stop offset="100%" [attr.stop-color]="series.color" stop-opacity="0.01" />
+                </linearGradient>
+              }
+            </defs>
+
+            <!-- Y-axis gridlines & labels -->
+            @for (tick of chartData().yTicks; track tick.y) {
+              <line
+                [attr.x1]="chartData().plotLeft"
+                [attr.x2]="chartData().plotRight"
+                [attr.y1]="tick.y"
+                [attr.y2]="tick.y"
+                stroke="#262626"
+                stroke-dasharray="4 3"
+              />
+              <text
+                [attr.x]="chartData().plotLeft - 8"
+                [attr.y]="tick.y + 4"
+                text-anchor="end"
+                fill="#8a8a8a"
+                font-size="10"
+              >
+                {{ tick.label }}
+              </text>
+            }
+
+            <!-- X-axis baseline & date ticks -->
+            <line
+              [attr.x1]="chartData().plotLeft"
+              [attr.x2]="chartData().plotRight"
+              [attr.y1]="chartData().plotBottom"
+              [attr.y2]="chartData().plotBottom"
+              stroke="#3a3a3a"
+              stroke-width="1"
+            />
+            @for (xtick of chartData().xTicks; track xtick.x) {
+              <line
+                [attr.x1]="xtick.x"
+                [attr.x2]="xtick.x"
+                [attr.y1]="chartData().plotBottom"
+                [attr.y2]="chartData().plotBottom + 4"
+                stroke="#3a3a3a"
+              />
+              <text
+                [attr.x]="xtick.x"
+                [attr.y]="chartData().height - 8"
+                [attr.text-anchor]="xtick.anchor"
+                fill="#8a8a8a"
+                font-size="10"
+              >
+                {{ xtick.label }}
+              </text>
+            }
+
+            <!-- Series lines, areas & data points -->
+            @for (series of chartData().series; track series.retailerCode) {
+              @if (series.visible) {
+                <g
+                  class="phc-series-group"
+                  [class.dimmed]="highlightedRetailer() !== null && highlightedRetailer() !== series.retailerCode"
+                  [attr.data-retailer]="series.retailerCode"
+                >
+                  @if (series.areaPath && (highlightedRetailer() === series.retailerCode || chartData().visibleSeriesCount === 1)) {
+                    <path
+                      [attr.d]="series.areaPath"
+                      [attr.fill]="'url(#' + chartUid + '-grad-' + series.retailerCode + ')'"
+                    />
+                  }
+
+                  @if (series.dataPoints.length > 1 || series.trailingTailPath === '') {
+                    <path
+                      class="phc-series-path"
+                      fill="none"
+                      [attr.stroke]="series.color"
+                      [attr.stroke-width]="highlightedRetailer() === series.retailerCode ? 3 : 2.25"
+                      stroke-linejoin="round"
+                      stroke-linecap="round"
+                      [attr.d]="chartMode() === 'step' ? series.stepPath : series.linePath"
+                    />
+                  }
+
+                  @if (series.trailingTailPath) {
+                    <path
+                      class="phc-series-tail"
+                      fill="none"
+                      [attr.stroke]="series.color"
+                      stroke-width="1.75"
+                      stroke-dasharray="4 4"
+                      opacity="0.5"
+                      [attr.d]="series.trailingTailPath"
+                    />
+                  }
+
+                  @for (pt of series.dataPoints; track pt.id) {
+                    <circle
+                      class="phc-point-dot"
+                      [attr.cx]="pt.x"
+                      [attr.cy]="pt.y"
+                      [attr.r]="isPointSnapped(pt.ts) ? 5 : 3.5"
+                      [attr.fill]="pt.isInStock ? pt.color : '#0a0a0a'"
+                      [attr.stroke]="pt.isInStock ? '#0a0a0a' : pt.color"
+                      [attr.stroke-width]="pt.isInStock ? 1.5 : 2"
+                      tabindex="0"
+                      [attr.aria-label]="pt.retailerName + ': ' + (pt.finalPrice | number:'1.3-3') + ' DT on ' + formatDate(pt.recordedAt)"
+                      (focus)="onPointFocus(pt.ts)"
+                      (blur)="onPointBlur()"
+                    />
+                  }
+                </g>
+              }
+            }
+
+            <!-- Crosshair line & snapped highlight rings -->
+            @if (activeSnapshot(); as snap) {
+              <line
+                class="phc-crosshair"
+                [attr.x1]="snap.x"
+                [attr.x2]="snap.x"
+                [attr.y1]="chartData().plotTop"
+                [attr.y2]="chartData().plotBottom"
+                stroke="#f59e0b"
+                stroke-width="1"
+                stroke-dasharray="3 3"
+              />
+              @for (entry of snap.entries; track entry.retailerCode) {
+                <circle
+                  [attr.cx]="entry.x"
+                  [attr.cy]="entry.y"
+                  r="7"
+                  fill="none"
+                  [attr.stroke]="entry.color"
+                  stroke-width="1.5"
+                  opacity="0.85"
+                />
+              }
+            }
+
+            <!-- Transparent pointer tracking area -->
+            <rect
+              class="phc-hit-area"
+              [attr.x]="chartData().plotLeft"
+              [attr.y]="chartData().plotTop"
+              [attr.width]="chartData().plotRight - chartData().plotLeft"
+              [attr.height]="chartData().plotBottom - chartData().plotTop"
+              fill="transparent"
+              (mousemove)="onChartMouseMove($event)"
+              (mouseleave)="onChartPointerLeave()"
+              (touchstart)="onChartTouchMove($event)"
+              (touchmove)="onChartTouchMove($event)"
+              (touchend)="onChartPointerLeave()"
+            />
+          </svg>
+
+          @if (chartData().visibleSeriesCount === 0) {
+            <div class="phc-hidden-overlay">
+              <span>ALL RETAILERS HIDDEN</span>
+              <button type="button" class="phc-reset-btn" (click)="resetVisibleRetailers()">
+                [SHOW_ALL_RETAILERS]
+              </button>
+            </div>
+          }
+
+          @if (activeSnapshot(); as snap) {
+            <div
+              class="phc-tooltip"
+              [class.align-right]="tooltipAlignRight()"
+              [style.left.%]="tooltipLeftPct()"
+              role="status"
+            >
+              <div class="phc-tooltip-date">{{ snap.dateLabel }}</div>
+              @for (entry of snap.entries; track entry.retailerCode) {
+                <div class="phc-tooltip-row" [class.cheapest]="entry.isCheapestAtTimestamp">
+                  <span class="phc-tooltip-store">
+                    <span class="phc-swatch" [style.background-color]="entry.color"></span>
+                    <span>{{ entry.retailerName }}</span>
+                  </span>
+                  <span class="phc-tooltip-values">
+                    <strong>{{ entry.finalPrice | number:'1.3-3' }} DT</strong>
+                    @if (entry.regularPrice > entry.finalPrice) {
+                      <span class="phc-tooltip-reg">{{ entry.regularPrice | number:'1.3-3' }}</span>
+                    }
+                    @if (entry.isCheapestAtTimestamp && snap.entries.length > 1) {
+                      <span class="phc-tag-low">LOW</span>
+                    }
+                    @if (!entry.isInStock) {
+                      <span class="phc-tag-oos">[OOS]</span>
+                    }
+                    @if (entry.isCarriedForward) {
+                      <span class="phc-tag-carried">(carried)</span>
+                    }
+                  </span>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </div>
+
+      <!-- Interactive Multi-Retailer Legend -->
+      <div class="phc-legend">
+        @for (series of chartData().series; track series.retailerCode) {
+          <button
+            type="button"
+            class="phc-legend-pill"
+            [class.hidden-series]="!series.visible"
+            [class.highlighted]="highlightedRetailer() === series.retailerCode"
+            [attr.aria-pressed]="series.visible"
+            (click)="toggleRetailer(series.retailerCode)"
+            (mouseenter)="onHighlightRetailer(series.retailerCode)"
+            (mouseleave)="onHighlightRetailer(null)"
+          >
+            <span class="phc-swatch" [style.background-color]="series.color"></span>
+            <span class="phc-legend-name">{{ series.retailerName }}</span>
+            <span class="phc-legend-price">{{ series.latestPrice | number:'1.3-3' }} DT</span>
+            <span
+              class="phc-legend-delta"
+              [class.down]="series.priceChange < -0.05"
+              [class.up]="series.priceChange > 0.05"
+            >
+              {{ formatDeltaPct(series.priceChangePercent) }}
+            </span>
+            <span class="phc-legend-band">
+              LO {{ series.minPrice | number:'1.0-0' }} / HI {{ series.maxPrice | number:'1.0-0' }}
+            </span>
+          </button>
+        }
+
+        @if (hiddenRetailers().size > 0) {
+          <button type="button" class="phc-reset-btn" (click)="resetVisibleRetailers()">
+            [SHOW_ALL]
+          </button>
+        }
+      </div>
+    </div>
+
+    @if (showTape()) {
+      <div class="phc-tape" [class.phc-tape-compact]="compact()">
+        @for (entry of filteredTape(); track entry.id) {
+          <div class="phc-tape-row">
+            <div class="phc-tape-dot"></div>
+            <span class="phc-store-badge" [ngClass]="getStoreBadgeClass(entry.retailerCode)">
+              {{ entry.retailerName }}
+            </span>
+            <span class="phc-tape-date">{{ formatDate(entry.recordedAt) }}</span>
+            <span class="phc-tape-price">{{ entry.finalPrice | number:'1.3-3' }} DT</span>
+            @if (entry.regularPrice > entry.finalPrice) {
+              <span class="phc-tape-reg">{{ entry.regularPrice | number:'1.3-3' }} DT</span>
+            }
+            <span class="phc-tape-stock" [class.in]="entry.isInStock" [class.out]="!entry.isInStock">
+              [{{ entry.isInStock ? 'IN_STOCK' : 'OUT_OF_STOCK' }}]
+            </span>
+          </div>
+        }
+      </div>
+    }
+  }
+</div>
