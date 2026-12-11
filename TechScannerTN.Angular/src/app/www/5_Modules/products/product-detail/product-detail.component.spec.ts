@@ -222,4 +222,32 @@ describe('ProductDetailComponent', () => {
 
     fixture.destroy();
   });
+
+  it('triggers getPriceHistory$ and syncs query params when clicking timeframe button in chart component', () => {
+    const fixture = TestBed.createComponent(ProductDetailComponent);
+    const router = TestBed.inject(Router);
+    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    fixture.detectChanges();
+
+    const tabButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.phc-tab-btn')
+    ) as HTMLButtonElement[];
+    const sixMonthsBtn = tabButtons.find(btn => btn.textContent?.includes('6M'));
+    expect(sixMonthsBtn).toBeDefined();
+
+    sixMonthsBtn!.click();
+    fixture.detectChanges();
+
+    expect(productDalMock.getPriceHistory$).toHaveBeenCalledWith(42, 180);
+    expect(navigateSpy).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({
+        queryParams: { days: 180 },
+        queryParamsHandling: 'merge',
+        replaceUrl: true
+      })
+    );
+
+    fixture.destroy();
+  });
 });

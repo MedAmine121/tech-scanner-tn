@@ -283,119 +283,14 @@
 
       <!-- 02 // Historical Price Telemetry & Chart -->
       <section class="panel-section">
-        <div class="section-header">
-          <h2 class="section-title">02 // HISTORICAL PRICE TELEMETRY ({{ bll.detailHistoryDays() }}D)</h2>
-          <div class="timeframe-tabs" role="group" aria-label="Price history timeframe">
-            @for (days of historyPresets; track days) {
-              <button
-                type="button"
-                class="tab-btn"
-                [class.active]="bll.detailHistoryDays() === days"
-                (click)="onSelectHistoryDays(days)"
-              >
-                [{{ days }}D]
-              </button>
-            }
-          </div>
-        </div>
-
-        @if (bll.loadingDetailHistory()) {
-          <div class="empty-panel-box">SYNCING {{ bll.detailHistoryDays() }}-DAY PRICE TELEMETRY...</div>
-        } @else if (!chartData().hasData) {
-          <div class="empty-panel-box">
-            NO HISTORICAL PRICE CHANGES RECORDED IN THE LAST {{ bll.detailHistoryDays() }} DAYS // MONITORING ACTIVE
-          </div>
-        } @else {
-          <!-- Window Stats & Legend -->
-          <div class="chart-panel">
-            <div class="chart-stats-bar">
-              <span>WINDOW_MIN: <strong class="val-green">{{ chartData().minPrice | number:'1.3-3' }} DT</strong></span>
-              <span>WINDOW_AVG: <strong class="val-amber">{{ chartData().avgPrice | number:'1.3-3' }} DT</strong></span>
-              <span>WINDOW_MAX: <strong class="val-red">{{ chartData().maxPrice | number:'1.3-3' }} DT</strong></span>
-              <span>SAMPLES: <strong>{{ chartData().pointCount }}</strong></span>
-            </div>
-
-            <div class="chart-svg-wrap">
-              <svg
-                class="price-chart-svg"
-                viewBox="0 0 720 220"
-                preserveAspectRatio="none"
-                role="img"
-                [attr.aria-label]="bll.detailHistoryDays() + '-day price history chart for ' + p.title"
-              >
-                @for (tick of chartData().yTicks; track tick.y) {
-                  <line
-                    x1="64"
-                    x2="702"
-                    [attr.y1]="tick.y"
-                    [attr.y2]="tick.y"
-                    stroke="#262626"
-                    stroke-dasharray="4 3"
-                  />
-                  <text
-                    x="58"
-                    [attr.y]="tick.y + 4"
-                    text-anchor="end"
-                    fill="#8a8a8a"
-                    font-size="10"
-                  >
-                    {{ tick.label }}
-                  </text>
-                }
-
-                @for (series of chartData().series; track series.retailerCode) {
-                  <polyline
-                    fill="none"
-                    [attr.stroke]="series.color"
-                    stroke-width="2.5"
-                    stroke-linejoin="round"
-                    stroke-linecap="round"
-                    [attr.points]="series.points"
-                  />
-                  <circle
-                    [attr.cx]="series.lastX"
-                    [attr.cy]="series.lastY"
-                    r="4"
-                    [attr.fill]="series.color"
-                  />
-                }
-
-                <text x="64" y="212" fill="#8a8a8a" font-size="10">{{ chartData().startDateLabel }}</text>
-                <text x="702" y="212" text-anchor="end" fill="#8a8a8a" font-size="10">{{ chartData().endDateLabel }}</text>
-              </svg>
-            </div>
-
-            <div class="chart-legend">
-              @for (series of chartData().series; track series.retailerCode) {
-                <div class="legend-item">
-                  <span class="legend-swatch" [style.background-color]="series.color"></span>
-                  <span class="legend-name">{{ series.retailerName }}</span>
-                  <span class="legend-price">{{ series.latestPrice | number:'1.3-3' }} DT</span>
-                </div>
-              }
-            </div>
-          </div>
-
-          <!-- Chronological Tape -->
-          <div class="history-tape">
-            @for (entry of chronologicalHistory(); track entry.id) {
-              <div class="tape-row">
-                <div class="tape-dot"></div>
-                <span class="store-badge" [ngClass]="getStoreBadgeClass(entry.retailerCode)">
-                  {{ entry.retailerName }}
-                </span>
-                <span class="tape-date">{{ formatDate(entry.recordedAt) }}</span>
-                <span class="tape-price">{{ entry.finalPrice | number:'1.3-3' }} DT</span>
-                @if (entry.regularPrice > entry.finalPrice) {
-                  <span class="reg-price">{{ entry.regularPrice | number:'1.3-3' }} DT</span>
-                }
-                <span class="tape-stock" [class.in]="entry.isInStock" [class.out]="!entry.isInStock">
-                  [{{ entry.isInStock ? 'IN_STOCK' : 'OUT_OF_STOCK' }}]
-                </span>
-              </div>
-            }
-          </div>
-        }
+        <app-price-history-chart
+          [history]="bll.detailPriceHistory()"
+          [selectedDays]="bll.detailHistoryDays()"
+          [loading]="bll.loadingDetailHistory()"
+          [productTitle]="p.title"
+          heading="02 // HISTORICAL PRICE TELEMETRY"
+          (timeframeChange)="onSelectHistoryDays($event)"
+        />
       </section>
 
       <!-- 03 // Description & Specifications -->
