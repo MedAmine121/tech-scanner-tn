@@ -65,13 +65,14 @@ public class ProductCatalogService : IProductCatalogService
             }
         }
 
-        var product = await _context.Products
-            .AsNoTracking()
-            .Include(p => p.Brand)
-            .Include(p => p.Category)
-            .Include(p => p.CheapestRetailer)
-            .Include(p => p.Listings)
-                .ThenInclude(l => l.Retailer)
+        var product = await ApplyAvailableProductFilter(
+                _context.Products
+                    .AsNoTracking()
+                    .Include(p => p.Brand)
+                    .Include(p => p.Category)
+                    .Include(p => p.CheapestRetailer)
+                    .Include(p => p.Listings)
+                        .ThenInclude(l => l.Retailer))
             .FirstOrDefaultAsync(p => p.Id == productId, cancellationToken);
 
         if (product == null)
@@ -167,14 +168,14 @@ public class ProductCatalogService : IProductCatalogService
         ProductFilterRequest request,
         CancellationToken cancellationToken)
     {
-        var query = _context.Products
-            .AsNoTracking()
-            .Include(p => p.Brand)
-            .Include(p => p.Category)
-            .Include(p => p.CheapestRetailer)
-            .Include(p => p.Listings)
-                .ThenInclude(l => l.Retailer)
-            .AsQueryable();
+        var query = ApplyAvailableProductFilter(
+            _context.Products
+                .AsNoTracking()
+                .Include(p => p.Brand)
+                .Include(p => p.Category)
+                .Include(p => p.CheapestRetailer)
+                .Include(p => p.Listings)
+                    .ThenInclude(l => l.Retailer));
 
         // Search
         if (!string.IsNullOrWhiteSpace(request.SearchTerm))
@@ -199,12 +200,16 @@ public class ProductCatalogService : IProductCatalogService
             var categoryName = request.Category.Trim();
             query = query.Where(p =>
                 (p.Category != null && p.Category.Name == categoryName)
-                || p.Listings.Any(l => l.IsActive && l.RawCategory == categoryName));
+                || p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0 && l.RawCategory == categoryName));
         }
 
         if (request.RetailerId.HasValue)
         {
-            query = query.Where(p => p.Listings.Any(l => l.RetailerId == request.RetailerId.Value && l.IsActive));
+            query = query.Where(p => p.Listings.Any(l =>
+                l.RetailerId == request.RetailerId.Value
+                && l.IsActive
+                && l.IsInStock
+                && l.FinalPrice > 0));
         }
 
         if (request.MinPrice.HasValue)
@@ -217,14 +222,9 @@ public class ProductCatalogService : IProductCatalogService
             query = query.Where(p => p.MinPrice <= request.MaxPrice.Value);
         }
 
-        if (request.OnlyInStock == true)
-        {
-            query = query.Where(p => p.Listings.Any(l => l.IsInStock && l.IsActive));
-        }
-
         if (request.OnlyHistoricalLows == true)
         {
-            query = query.Where(p => p.MinPrice > 0 && p.MinPrice <= p.HistoricalLowPrice);
+            query = query.Where(p => p.MinPrice <= p.HistoricalLowPrice);
         }
 
         // Sorting
@@ -266,7 +266,13 @@ public class ProductCatalogService : IProductCatalogService
 
         return await _context.PriceHistories
             .AsNoTracking()
-            .Where(ph => ph.ProductId == productId && ph.RecordedAt >= cutoff)
+            .Where(ph =>
+                ph.ProductId == productId
+                && ph.RecordedAt >= cutoff
+                && ph.FinalPrice > 0
+                && ph.Product != null
+                && ph.Product.MinPrice > 0
+                && ph.Product.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0))
             .OrderBy(ph => ph.RecordedAt)
             .Select(ph => new PriceHistoryDto
             {
@@ -286,9 +292,8 @@ public class ProductCatalogService : IProductCatalogService
         int clampedLimit,
         CancellationToken cancellationToken)
     {
-        var products = await _context.Products
-            .AsNoTracking()
-            .Where(p => p.MinPrice > 0 && p.MinPrice <= p.HistoricalLowPrice && p.Listings.Any(l => l.IsInStock && l.IsActive))
+        var products = await ApplyAvailableProductFilter(_context.Products.AsNoTracking())
+            .Where(p => p.MinPrice <= p.HistoricalLowPrice)
             .Include(p => p.Brand)
             .Include(p => p.Category)
             .Include(p => p.CheapestRetailer)
@@ -303,27 +308,36 @@ public class ProductCatalogService : IProductCatalogService
 
     private async Task<MarketOverviewDto> FetchMarketOverviewAsync(CancellationToken cancellationToken)
     {
-        var totalCanonicalProducts = await _context.Products.CountAsync(cancellationToken);
-        var totalListings = await _context.ProductListings.CountAsync(l => l.IsActive, cancellationToken);
+        var availableProducts = ApplyAvailableProductFilter(_context.Products.AsNoTracking());
+        var totalCanonicalProducts = await availableProducts.CountAsync(cancellationToken);
+        var totalListings = await _context.ProductListings.CountAsync(
+            l => l.IsActive && l.IsInStock && l.FinalPrice > 0,
+            cancellationToken);
 
         var past24h = DateTime.UtcNow.AddHours(-24);
-        var priceChangesLast24h = await _context.PriceHistories.CountAsync(h => h.RecordedAt >= past24h, cancellationToken);
+        var priceChangesLast24h = await _context.PriceHistories.CountAsync(
+            h => h.RecordedAt >= past24h && h.FinalPrice > 0,
+            cancellationToken);
 
-        var atAllTimeLow = await _context.Products
-            .CountAsync(p => p.MinPrice > 0 && p.MinPrice <= p.HistoricalLowPrice, cancellationToken);
+        var atAllTimeLow = await availableProducts
+            .CountAsync(p => p.MinPrice <= p.HistoricalLowPrice, cancellationToken);
 
         var retailers = await _context.Retailers.Where(r => r.IsActive).ToListAsync(cancellationToken);
         var statsList = new List<RetailerCompetitivenessDto>();
 
         foreach (var retailer in retailers)
         {
-            var totalOffers = await _context.ProductListings.CountAsync(l => l.RetailerId == retailer.Id && l.IsActive, cancellationToken);
-            var inStockOffers = await _context.ProductListings.CountAsync(l => l.RetailerId == retailer.Id && l.IsActive && l.IsInStock, cancellationToken);
-            var cheapestCount = await _context.Products.CountAsync(p => p.CheapestRetailerId == retailer.Id, cancellationToken);
+            var totalOffers = await _context.ProductListings.CountAsync(
+                l => l.RetailerId == retailer.Id && l.IsActive && l.FinalPrice > 0,
+                cancellationToken);
+            var inStockOffers = await _context.ProductListings.CountAsync(
+                l => l.RetailerId == retailer.Id && l.IsActive && l.IsInStock && l.FinalPrice > 0,
+                cancellationToken);
+            var cheapestCount = await availableProducts.CountAsync(p => p.CheapestRetailerId == retailer.Id, cancellationToken);
 
             var avgDiscount = totalOffers > 0
                 ? await _context.ProductListings
-                    .Where(l => l.RetailerId == retailer.Id && l.IsActive && l.DiscountPercentage > 0)
+                    .Where(l => l.RetailerId == retailer.Id && l.IsActive && l.IsInStock && l.FinalPrice > 0 && l.DiscountPercentage > 0)
                     .AverageAsync(l => (decimal?)l.DiscountPercentage, cancellationToken) ?? 0
                 : 0;
 
@@ -355,13 +369,15 @@ public class ProductCatalogService : IProductCatalogService
     {
         var brands = await _context.Brands
             .AsNoTracking()
-            .Where(b => b.Products.Any())
+            .Where(b => b.Products.Any(p =>
+                p.MinPrice > 0 && p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0)))
             .Select(b => new FilterOptionDto
             {
                 Id = b.Id,
                 Name = b.Name,
                 Slug = b.Slug,
-                ProductCount = b.Products.Count
+                ProductCount = b.Products.Count(p =>
+                    p.MinPrice > 0 && p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0))
             })
             .OrderByDescending(b => b.ProductCount)
             .ThenBy(b => b.Name)
@@ -369,13 +385,15 @@ public class ProductCatalogService : IProductCatalogService
 
         var categories = await _context.Categories
             .AsNoTracking()
-            .Where(c => c.Products.Any())
+            .Where(c => c.Products.Any(p =>
+                p.MinPrice > 0 && p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0)))
             .Select(c => new FilterOptionDto
             {
                 Id = c.Id,
                 Name = c.Name,
                 Slug = c.Slug,
-                ProductCount = c.Products.Count
+                ProductCount = c.Products.Count(p =>
+                    p.MinPrice > 0 && p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0))
             })
             .OrderByDescending(c => c.ProductCount)
             .ThenBy(c => c.Name)
@@ -385,7 +403,14 @@ public class ProductCatalogService : IProductCatalogService
         {
             categories = await _context.ProductListings
                 .AsNoTracking()
-                .Where(l => l.IsActive && l.ProductId != null && !string.IsNullOrWhiteSpace(l.RawCategory))
+                .Where(l =>
+                    l.IsActive
+                    && l.IsInStock
+                    && l.FinalPrice > 0
+                    && l.ProductId != null
+                    && l.Product != null
+                    && l.Product.MinPrice > 0
+                    && !string.IsNullOrWhiteSpace(l.RawCategory))
                 .GroupBy(l => l.RawCategory!)
                 .Select(g => new FilterOptionDto
                 {
@@ -399,12 +424,13 @@ public class ProductCatalogService : IProductCatalogService
                 .ToListAsync(cancellationToken);
         }
 
+        var availableProducts = ApplyAvailableProductFilter(_context.Products.AsNoTracking());
         decimal minPrice = 0;
         decimal maxPrice = 0;
-        if (await _context.Products.AsNoTracking().AnyAsync(p => p.MinPrice > 0, cancellationToken))
+        if (await availableProducts.AnyAsync(cancellationToken))
         {
-            minPrice = await _context.Products.AsNoTracking().Where(p => p.MinPrice > 0).MinAsync(p => p.MinPrice, cancellationToken);
-            maxPrice = await _context.Products.AsNoTracking().Where(p => p.MinPrice > 0).MaxAsync(p => p.MinPrice, cancellationToken);
+            minPrice = await availableProducts.MinAsync(p => p.MinPrice, cancellationToken);
+            maxPrice = await availableProducts.MaxAsync(p => p.MinPrice, cancellationToken);
         }
 
         return new CatalogFilterOptionsDto
@@ -415,6 +441,9 @@ public class ProductCatalogService : IProductCatalogService
             MaxPrice = maxPrice
         };
     }
+
+    private static IQueryable<Product> ApplyAvailableProductFilter(IQueryable<Product> query) =>
+        query.Where(p => p.MinPrice > 0 && p.Listings.Any(l => l.IsActive && l.IsInStock && l.FinalPrice > 0));
 
     private static string BuildProductsCacheKey(string version, ProductFilterRequest request)
     {
@@ -429,7 +458,9 @@ public class ProductCatalogService : IProductCatalogService
 
     private static ProductComparisonDto MapToComparisonDto(Product product)
     {
-        var activeListings = product.Listings.Where(l => l.IsActive).ToList();
+        var activeListings = product.Listings
+            .Where(l => l.IsActive && l.IsInStock && l.FinalPrice > 0)
+            .ToList();
         var lowestPrice = product.MinPrice;
 
         var offers = activeListings
@@ -480,7 +511,7 @@ public class ProductCatalogService : IProductCatalogService
             CheapestRetailerId = product.CheapestRetailerId,
             HistoricalLowPrice = product.HistoricalLowPrice,
             HistoricalHighPrice = product.HistoricalHighPrice,
-            OffersCount = product.OffersCount,
+            OffersCount = offers.Count,
             Offers = offers
         };
     }
