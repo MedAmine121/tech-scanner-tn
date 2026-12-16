@@ -356,6 +356,12 @@ public partial class ProductIngestionService : IProductIngestionService
                 product.HistoricalHighPrice = product.MaxPrice;
             }
         }
+        else
+        {
+            product.MinPrice = 0;
+            product.MaxPrice = 0;
+            product.CheapestRetailerId = null;
+        }
 
         product.LastPriceCheckAt = DateTime.UtcNow;
         product.UpdatedAt = DateTime.UtcNow;

@@ -497,5 +497,224 @@ public class ProductComparisonAndIngestionTests
         Assert.Single(byRawCategory.Items);
         Assert.Equal("Legacy Unlinked Monitor", byRawCategory.Items[0].Title);
     }
+
+    [Fact]
+    public async Task ProductQueries_ExcludeZeroPriceAndOutOfStockProductsAndOffers()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(ProductQueries_ExcludeZeroPriceAndOutOfStockProductsAndOffers));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        // 1. Valid in-stock product (MyTek in stock at 1500, TunisiaNet out of stock at 1400, SpaceNet 0 price)
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "VALID-SKU-1",
+            Title = "Valid Laptop",
+            ProductUrl = "https://mytek.tn/valid-1",
+            RegularPrice = 1600m,
+            FinalPrice = 1500m,
+            IsInStock = true,
+            Manufacturer = "Lenovo",
+            RawCategory = "Laptops"
+        });
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "TUNISIANET",
+            RetailerSku = "VALID-SKU-1",
+            Title = "Valid Laptop",
+            ProductUrl = "https://tunisianet.com.tn/valid-1",
+            RegularPrice = 1500m,
+            FinalPrice = 1400m,
+            IsInStock = false,
+            Manufacturer = "Lenovo",
+            RawCategory = "Laptops"
+        });
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "SPACENET",
+            RetailerSku = "VALID-SKU-1",
+            Title = "Valid Laptop",
+            ProductUrl = "https://spacenet.tn/valid-1",
+            RegularPrice = 0m,
+            FinalPrice = 0m,
+            IsInStock = true,
+            Manufacturer = "Lenovo",
+            RawCategory = "Laptops"
+        });
+
+        // 2. Zero-price product (in stock, price 0)
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "ZERO-SKU-1",
+            Title = "Zero Price Mouse",
+            ProductUrl = "https://mytek.tn/zero-1",
+            RegularPrice = 0m,
+            FinalPrice = 0m,
+            IsInStock = true,
+            Manufacturer = "ZeroBrand",
+            RawCategory = "ZeroCategory"
+        });
+
+        // 3. Out-of-stock product (priced > 0, out of stock)
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "TUNISIANET",
+            RetailerSku = "OOS-SKU-1",
+            Title = "Out Of Stock Monitor",
+            ProductUrl = "https://tunisianet.com.tn/oos-1",
+            RegularPrice = 900m,
+            FinalPrice = 850m,
+            IsInStock = false,
+            Manufacturer = "OosBrand",
+            RawCategory = "OosCategory"
+        });
+
+        // 4. Mixed trap product: 1 out-of-stock priced listing + 1 in-stock 0-price listing
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "TRAP-SKU-1",
+            Title = "Trap Keyboard",
+            ProductUrl = "https://mytek.tn/trap-1",
+            RegularPrice = 300m,
+            FinalPrice = 250m,
+            IsInStock = false,
+            Manufacturer = "TrapBrand",
+            RawCategory = "TrapCategory"
+        });
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "SPACENET",
+            RetailerSku = "TRAP-SKU-1",
+            Title = "Trap Keyboard",
+            ProductUrl = "https://spacenet.tn/trap-1",
+            RegularPrice = 0m,
+            FinalPrice = 0m,
+            IsInStock = true,
+            Manufacturer = "TrapBrand",
+            RawCategory = "TrapCategory"
+        });
+
+        await using var context = factory.CreateDbContext();
+        var zeroProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "ZERO-SKU-1");
+        var oosProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "OOS-SKU-1");
+        var trapProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "TRAP-SKU-1");
+        var validProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "VALID-SKU-1");
+
+        var catalogService = new ProductCatalogService(context);
+
+        // Act
+        var allProducts = await catalogService.GetProductsAsync(new ProductFilterRequest());
+        var onlyInStockFalse = await catalogService.GetProductsAsync(new ProductFilterRequest { OnlyInStock = false });
+        var byMytek = await catalogService.GetProductsAsync(new ProductFilterRequest { RetailerId = 1 });
+        var byTunisianet = await catalogService.GetProductsAsync(new ProductFilterRequest { RetailerId = 2 });
+        var bySpacenet = await catalogService.GetProductsAsync(new ProductFilterRequest { RetailerId = 3 });
+        var priceDrops = await catalogService.GetPriceDropsAsync();
+        var filterOptions = await catalogService.GetFilterOptionsAsync();
+        var overview = await catalogService.GetMarketOverviewAsync();
+
+        var validDetails = await catalogService.GetProductDetailsAsync(validProduct.Id);
+        var zeroDetails = await catalogService.GetProductDetailsAsync(zeroProduct.Id);
+        var oosDetails = await catalogService.GetProductDetailsAsync(oosProduct.Id);
+        var trapDetails = await catalogService.GetProductDetailsAsync(trapProduct.Id);
+        var zeroHistory = await catalogService.GetPriceHistoryAsync(zeroProduct.Id);
+        var oosHistory = await catalogService.GetPriceHistoryAsync(oosProduct.Id);
+        var validHistory = await catalogService.GetPriceHistoryAsync(validProduct.Id);
+
+        // Assert - Catalog list
+        var listed = Assert.Single(allProducts.Items);
+        Assert.Equal("VALID-SKU-1", listed.NormalizedSku);
+        Assert.Equal(1, listed.OffersCount);
+        var listedOffer = Assert.Single(listed.Offers);
+        Assert.Equal("MYTEK", listedOffer.RetailerCode);
+        Assert.Equal(1500m, listedOffer.FinalPrice);
+        Assert.True(listedOffer.IsInStock);
+
+        Assert.Single(onlyInStockFalse.Items);
+        Assert.Single(byMytek.Items);
+        Assert.Empty(byTunisianet.Items);
+        Assert.Empty(bySpacenet.Items);
+
+        // Assert - Price drops
+        var drop = Assert.Single(priceDrops);
+        Assert.Equal("VALID-SKU-1", drop.NormalizedSku);
+        Assert.Single(drop.Offers);
+
+        // Assert - Filter options
+        var brand = Assert.Single(filterOptions.Brands);
+        Assert.Equal("Lenovo", brand.Name);
+        Assert.Equal(1, brand.ProductCount);
+
+        var category = Assert.Single(filterOptions.Categories);
+        Assert.Equal("Laptops", category.Name);
+        Assert.Equal(1, category.ProductCount);
+
+        Assert.Equal(1500m, filterOptions.MinPrice);
+        Assert.Equal(1500m, filterOptions.MaxPrice);
+
+        // Assert - Product details
+        Assert.NotNull(validDetails);
+        Assert.Equal(1, validDetails!.OffersCount);
+        Assert.Single(validDetails.Offers);
+        Assert.Null(zeroDetails);
+        Assert.Null(oosDetails);
+        Assert.Null(trapDetails);
+
+        // Assert - Price history
+        Assert.Empty(zeroHistory);
+        Assert.Empty(oosHistory);
+        Assert.Equal(2, validHistory.Count); // MyTek (1500) + TunisiaNet (1400); SpaceNet (0) excluded
+
+        // Assert - Market overview
+        Assert.Equal(1, overview.TotalCanonicalProducts);
+        Assert.Equal(1, overview.TotalListingsTracked);
+        Assert.Equal(1, overview.ProductsAtAllTimeLow);
+    }
+
+    [Fact]
+    public async Task Ingestion_PriceUpdatedToZero_ResetsProductPriceAndExcludesFromQueries()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(Ingestion_PriceUpdatedToZero_ResetsProductPriceAndExcludesFromQueries));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "DROP-TO-ZERO",
+            Title = "GPU Card",
+            ProductUrl = "https://mytek.tn/gpu-zero",
+            RegularPrice = 1200m,
+            FinalPrice = 1200m,
+            IsInStock = true
+        });
+
+        // Act - Price becomes 0 on subsequent scrape
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "DROP-TO-ZERO",
+            Title = "GPU Card",
+            ProductUrl = "https://mytek.tn/gpu-zero",
+            RegularPrice = 0m,
+            FinalPrice = 0m,
+            IsInStock = true
+        });
+
+        await using var context = factory.CreateDbContext();
+        var product = await context.Products.FirstAsync();
+        var catalogService = new ProductCatalogService(context);
+        var results = await catalogService.GetProductsAsync(new ProductFilterRequest());
+        var details = await catalogService.GetProductDetailsAsync(product.Id);
+
+        // Assert
+        Assert.Equal(0m, product.MinPrice);
+        Assert.Equal(0m, product.MaxPrice);
+        Assert.Null(product.CheapestRetailerId);
+        Assert.Empty(results.Items);
+        Assert.Null(details);
+    }
 }
 
