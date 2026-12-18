@@ -51,7 +51,7 @@ public sealed class TunisiaNetScraper : IWebScraper
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
-                    await ScrapeCategoryAsync(category, processedReferences, () => Interlocked.Increment(ref totalIngested), ct);
+                    await ScrapeCategoryAsync(category, processedReferences, count => Interlocked.Add(ref totalIngested, count), ct);
                 });
 
             _logger.LogInformation(
@@ -144,7 +144,7 @@ public sealed class TunisiaNetScraper : IWebScraper
     private async Task ScrapeCategoryAsync(
         CategoryDto category,
         ConcurrentDictionary<string, byte> processedReferences,
-        Action onProductIngested,
+        Action<int> onProductsIngested,
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(ClientName);
@@ -187,14 +187,20 @@ public sealed class TunisiaNetScraper : IWebScraper
                 "//div[contains(concat(' ', normalize-space(@class), ' '), ' item-product ')]")
                 ?? Enumerable.Empty<HtmlNode>();
 
+            var pageItems = new List<ScrapedProductItem>();
             foreach (var card in productCards)
             {
                 var item = ParseProduct(card, category);
                 if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
                 {
-                    await _ingestionService.IngestProductAsync(item, cancellationToken);
-                    onProductIngested();
+                    pageItems.Add(item);
                 }
+            }
+
+            if (pageItems.Count > 0)
+            {
+                var ingestedCount = await _ingestionService.IngestBatchAsync(pageItems, cancellationToken);
+                onProductsIngested(ingestedCount);
             }
 
             pageUrl = GetNextPageUrl(document);
@@ -225,9 +231,9 @@ public sealed class TunisiaNetScraper : IWebScraper
         var manufacturer = CleanText(card.SelectSingleNode(
             ".//*[contains(concat(' ', normalize-space(@class), ' '), ' manufacturer-logo ')]")?.GetAttributeValue("alt", string.Empty));
 
-        var finalPrice = ParsePrice(priceNode?.InnerText);
-        var regularPrice = regularPriceNode != null ? ParsePrice(regularPriceNode.InnerText) : finalPrice;
-        if (regularPrice < finalPrice) regularPrice = finalPrice;
+        var finalPrice = PriceParser.Parse(priceNode?.InnerText);
+        var regularPrice = regularPriceNode != null ? PriceParser.Parse(regularPriceNode.InnerText) : finalPrice;
+        if (regularPrice <= 0 || regularPrice < finalPrice) regularPrice = finalPrice;
 
         var isInStock = card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' in-stock ')]") is not null;
 
@@ -255,24 +261,6 @@ public sealed class TunisiaNetScraper : IWebScraper
         var nextLink = document.DocumentNode.SelectSingleNode(
             "//*[contains(concat(' ', normalize-space(@class), ' '), ' pagination ')]//a[@rel='next' and @href]");
         return nextLink is null ? null : ToAbsoluteUrl(nextLink.GetAttributeValue("href", string.Empty));
-    }
-
-    private static decimal ParsePrice(string? value)
-    {
-        var normalized = HtmlEntity.DeEntitize(value ?? string.Empty)
-            .Replace('\u00a0', ' ')
-            .Replace('\u202f', ' ')
-            .Replace(" ", string.Empty)
-            .Replace("DT", string.Empty, StringComparison.OrdinalIgnoreCase);
-        var match = Regex.Match(normalized, @"\d+(?:[.,]\d+)?");
-
-        return match.Success && decimal.TryParse(
-            match.Value.Replace(',', '.'),
-            NumberStyles.Number,
-            CultureInfo.InvariantCulture,
-            out var price)
-            ? price
-            : 0;
     }
 
     private static bool AddCategory(string parentCategory, string title, string? url, ICollection<CategoryDto> categories)

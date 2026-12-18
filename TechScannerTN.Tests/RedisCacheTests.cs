@@ -214,4 +214,64 @@ public class RedisCacheTests
         Assert.NotNull(refreshedDetails);
         Assert.Equal(3750m, refreshedDetails!.CheapestPrice);
     }
+
+    [Fact]
+    public async Task IngestBatchAsync_InvalidatesCatalogCacheOncePerBatch_AndSkipsWhenUnchanged()
+    {
+        var mockCache = new Mock<ICacheService>();
+        var (factory, context) = CreateInMemoryDatabase(nameof(IngestBatchAsync_InvalidatesCatalogCacheOncePerBatch_AndSkipsWhenUnchanged));
+        await using var _ = context;
+
+        var ingestionService = new ProductIngestionService(
+            factory,
+            NullLogger<ProductIngestionService>.Instance,
+            mockCache.Object);
+
+        var batch = new[]
+        {
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-CACHE-1",
+                Title = "Monitor 1",
+                ProductUrl = "https://www.mytek.tn/m1.html",
+                RegularPrice = 700m,
+                FinalPrice = 650m,
+                IsInStock = true
+            },
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-CACHE-2",
+                Title = "Monitor 2",
+                ProductUrl = "https://www.mytek.tn/m2.html",
+                RegularPrice = 800m,
+                FinalPrice = 750m,
+                IsInStock = true
+            },
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-CACHE-3",
+                Title = "Monitor 3",
+                ProductUrl = "https://www.mytek.tn/m3.html",
+                RegularPrice = 900m,
+                FinalPrice = 850m,
+                IsInStock = true
+            }
+        };
+
+        // Act 1 - 3 new items should invalidate "catalog" scope exactly once
+        await ingestionService.IngestBatchAsync(batch);
+        mockCache.Verify(
+            c => c.InvalidateScopeAsync("catalog", It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        // Act 2 - Re-ingesting the same unchanged items should NOT invalidate cache
+        mockCache.Invocations.Clear();
+        await ingestionService.IngestBatchAsync(batch);
+        mockCache.Verify(
+            c => c.InvalidateScopeAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 }
