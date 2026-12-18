@@ -716,5 +716,227 @@ public class ProductComparisonAndIngestionTests
         Assert.Empty(results.Items);
         Assert.Null(details);
     }
+
+    [Fact]
+    public async Task Ingestion_ZeroRegularPriceFallback_DoesNotDuplicatePriceHistoryOnRescrape()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(Ingestion_ZeroRegularPriceFallback_DoesNotDuplicatePriceHistoryOnRescrape));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        var item = new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "REG-ZERO-1",
+            Title = "SSD NVMe 1TB",
+            ProductUrl = "https://www.mytek.tn/ssd-1tb.html",
+            RegularPrice = 0m,
+            FinalPrice = 500m,
+            IsInStock = true
+        };
+
+        // Act - Ingest twice via IngestProductAsync and again via IngestBatchAsync
+        await ingestionService.IngestProductAsync(item);
+        await ingestionService.IngestProductAsync(item);
+        await ingestionService.IngestBatchAsync(new[] { item });
+
+        // Assert
+        await using var context = factory.CreateDbContext();
+        var listing = await context.ProductListings.SingleAsync();
+        var histories = await context.PriceHistories.ToListAsync();
+
+        Assert.Equal(500m, listing.RegularPrice);
+        Assert.Equal(500m, listing.FinalPrice);
+        Assert.Single(histories);
+    }
+
+    [Fact]
+    public async Task Ingestion_SuspiciousNonZeroPriceDrop_PreservesPreviousPrice()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(Ingestion_SuspiciousNonZeroPriceDrop_PreservesPreviousPrice));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "GUARD-SKU-1",
+            Title = "Gaming Laptop",
+            ProductUrl = "https://www.mytek.tn/gaming-laptop.html",
+            RegularPrice = 1500m,
+            FinalPrice = 1500m,
+            IsInStock = true
+        });
+
+        // Act 1 - Suspicious decimal-shift drop (1500 -> 1.5)
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "GUARD-SKU-1",
+            Title = "Gaming Laptop",
+            ProductUrl = "https://www.mytek.tn/gaming-laptop.html",
+            RegularPrice = 1.5m,
+            FinalPrice = 1.5m,
+            IsInStock = true
+        });
+
+        await using (var midContext = factory.CreateDbContext())
+        {
+            var midListing = await midContext.ProductListings.SingleAsync();
+            var midProduct = await midContext.Products.SingleAsync();
+            var midHistories = await midContext.PriceHistories.ToListAsync();
+
+            Assert.Equal(1500m, midListing.FinalPrice);
+            Assert.Equal(1500m, midProduct.HistoricalLowPrice);
+            Assert.Single(midHistories);
+        }
+
+        // Act 2 - Legitimate discount (1500 -> 900)
+        await ingestionService.IngestProductAsync(new ScrapedProductItem
+        {
+            RetailerCode = "MYTEK",
+            RetailerSku = "GUARD-SKU-1",
+            Title = "Gaming Laptop",
+            ProductUrl = "https://www.mytek.tn/gaming-laptop.html",
+            RegularPrice = 1500m,
+            FinalPrice = 900m,
+            IsInStock = true
+        });
+
+        await using var context = factory.CreateDbContext();
+        var listing = await context.ProductListings.SingleAsync();
+        var product = await context.Products.SingleAsync();
+        var histories = await context.PriceHistories.OrderBy(h => h.RecordedAt).ToListAsync();
+
+        Assert.Equal(900m, listing.FinalPrice);
+        Assert.Equal(900m, product.HistoricalLowPrice);
+        Assert.Equal(2, histories.Count);
+        Assert.Equal(1500m, histories[0].FinalPrice);
+        Assert.Equal(900m, histories[1].FinalPrice);
+    }
+
+    [Fact]
+    public async Task IngestBatchAsync_HandlesNewUpdatedUnchangedAndMultiRetailerMatching()
+    {
+        // Arrange
+        var (factory, _) = CreateInMemoryFactory(nameof(IngestBatchAsync_HandlesNewUpdatedUnchangedAndMultiRetailerMatching));
+        var ingestionService = new ProductIngestionService(factory, NullLogger<ProductIngestionService>.Instance);
+
+        var initialBatch = new[]
+        {
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-SKU-1",
+                Title = "Dell Latitude 5440",
+                ProductUrl = "https://www.mytek.tn/dell-5440.html",
+                RegularPrice = 3000m,
+                FinalPrice = 2800m,
+                IsInStock = true,
+                Manufacturer = "Dell",
+                RawCategory = "Laptops"
+            },
+            // Duplicate SKU in the same batch should be deduplicated
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-SKU-1",
+                Title = "Dell Latitude 5440 Duplicate",
+                ProductUrl = "https://www.mytek.tn/dell-5440-dup.html",
+                RegularPrice = 9999m,
+                FinalPrice = 9999m,
+                IsInStock = true,
+                Manufacturer = "Dell",
+                RawCategory = "Laptops"
+            },
+            new ScrapedProductItem
+            {
+                RetailerCode = "TUNISIANET",
+                RetailerSku = "[BATCH-SKU-1]",
+                Title = "Dell Latitude 5440",
+                ProductUrl = "https://www.tunisianet.com.tn/dell-5440.html",
+                RegularPrice = 2900m,
+                FinalPrice = 2700m,
+                IsInStock = true,
+                Manufacturer = "Dell",
+                RawCategory = "Laptops"
+            },
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-SKU-2",
+                Title = "Logitech MX Master 3S",
+                ProductUrl = "https://www.mytek.tn/mx-master-3s.html",
+                RegularPrice = 350m,
+                FinalPrice = 320m,
+                IsInStock = true,
+                Manufacturer = "Logitech",
+                RawCategory = "Mice"
+            }
+        };
+
+        // Act 1 - Initial batch
+        var firstCount = await ingestionService.IngestBatchAsync(initialBatch);
+
+        // Act 2 - Re-ingest batch: 1 price change on BATCH-SKU-1 (MYTEK), 1 unchanged BATCH-SKU-2
+        var secondBatch = new[]
+        {
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-SKU-1",
+                Title = "Dell Latitude 5440",
+                ProductUrl = "https://www.mytek.tn/dell-5440.html",
+                RegularPrice = 3000m,
+                FinalPrice = 2600m, // Now cheaper than TunisiaNet (2700)!
+                IsInStock = true,
+                Manufacturer = "Dell",
+                RawCategory = "Laptops"
+            },
+            new ScrapedProductItem
+            {
+                RetailerCode = "MYTEK",
+                RetailerSku = "BATCH-SKU-2",
+                Title = "Logitech MX Master 3S",
+                ProductUrl = "https://www.mytek.tn/mx-master-3s.html",
+                RegularPrice = 350m,
+                FinalPrice = 320m,
+                IsInStock = true,
+                Manufacturer = "Logitech",
+                RawCategory = "Mice"
+            }
+        };
+
+        var secondCount = await ingestionService.IngestBatchAsync(secondBatch);
+
+        // Assert
+        await using var context = factory.CreateDbContext();
+        var products = await context.Products
+            .Include(p => p.Listings)
+            .Include(p => p.CheapestRetailer)
+            .ToListAsync();
+        var histories = await context.PriceHistories.ToListAsync();
+
+        Assert.Equal(3, firstCount);
+        Assert.Equal(2, secondCount);
+        Assert.Equal(2, products.Count);
+
+        var laptop = products.Single(p => p.NormalizedSku == "BATCH-SKU-1");
+        Assert.Equal(2, laptop.OffersCount);
+        Assert.Equal(2, laptop.Listings.Count);
+        Assert.Equal(2600m, laptop.MinPrice);
+        Assert.Equal(2700m, laptop.MaxPrice);
+        Assert.Equal("MYTEK", laptop.CheapestRetailer!.Code);
+        Assert.Equal(2600m, laptop.HistoricalLowPrice);
+
+        var mouse = products.Single(p => p.NormalizedSku == "BATCH-SKU-2");
+        Assert.Equal(1, mouse.OffersCount);
+        Assert.Equal(320m, mouse.MinPrice);
+
+        // Histories: laptop MyTek (2800 -> 2600 = 2), laptop TunisiaNet (2700 = 1), mouse MyTek (320 = 1)
+        Assert.Equal(4, histories.Count);
+        Assert.Equal(1, histories.Count(h => h.ProductId == mouse.Id));
+        Assert.Equal(3, histories.Count(h => h.ProductId == laptop.Id));
+    }
 }
 

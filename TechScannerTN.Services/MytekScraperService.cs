@@ -51,7 +51,7 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
-                    await ScrapeCategoryAsync(category, processedReferences, () => Interlocked.Increment(ref totalIngested), ct);
+                    await ScrapeCategoryAsync(category, processedReferences, count => Interlocked.Add(ref totalIngested, count), ct);
                 });
 
             _logger.LogInformation("Mytek scraping completed. Ingested {ProductCount} unique products.", totalIngested);
@@ -141,7 +141,7 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
     private async Task ScrapeCategoryAsync(
         CategoryDto category,
         ConcurrentDictionary<string, byte> processedReferences,
-        Action onProductIngested,
+        Action<int> onProductsIngested,
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(ClientName);
@@ -178,14 +178,20 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
             var document = new HtmlDocument();
             document.LoadHtml(html);
 
+            var pageItems = new List<ScrapedProductItem>();
             foreach (var card in document.DocumentNode.SelectNodes("//div[@data-id]") ?? Enumerable.Empty<HtmlNode>())
             {
                 var item = ParseProduct(card, category);
                 if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
                 {
-                    await _ingestionService.IngestProductAsync(item, cancellationToken);
-                    onProductIngested();
+                    pageItems.Add(item);
                 }
+            }
+
+            if (pageItems.Count > 0)
+            {
+                var ingestedCount = await _ingestionService.IngestBatchAsync(pageItems, cancellationToken);
+                onProductsIngested(ingestedCount);
             }
 
             pageUrl = GetNextPageUrl(document);
@@ -253,8 +259,8 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
                 && !erpStock.Equals("Indisponible", StringComparison.OrdinalIgnoreCase);
         }
 
-        var regularPrice = ParsePrice(priceStr);
-        var finalPrice = ParsePrice(finalPriceStr);
+        var regularPrice = PriceParser.Parse(priceStr);
+        var finalPrice = PriceParser.Parse(finalPriceStr);
 
         return new ScrapedProductItem
         {
@@ -264,7 +270,7 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
             Title = CleanText(title),
             ProductUrl = ToAbsoluteUrl(productUrl),
             ImageUrl = ToAbsoluteUrl(imageUrl),
-            RegularPrice = regularPrice > 0 ? regularPrice : finalPrice,
+            RegularPrice = regularPrice > 0 && regularPrice >= finalPrice ? regularPrice : finalPrice,
             FinalPrice = finalPrice,
             IsInStock = isInStock,
             StockStatusText = CleanText(erpStock),
@@ -281,22 +287,6 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
             "//a[contains(concat(' ', normalize-space(@class), ' '), ' action ') and contains(concat(' ', normalize-space(@class), ' '), ' next ')][@href]");
 
         return next is null ? null : ToAbsoluteUrl(next.GetAttributeValue("href", string.Empty));
-    }
-
-    private static decimal ParsePrice(string? value)
-    {
-        var normalized = HtmlEntity.DeEntitize(value ?? string.Empty)
-            .Replace('\u00a0', ' ')
-            .Replace(" ", string.Empty);
-        var match = Regex.Match(normalized, @"\d+(?:[.,]\d+)?");
-
-        return match.Success && decimal.TryParse(
-            match.Value.Replace(',', '.'),
-            NumberStyles.Number,
-            CultureInfo.InvariantCulture,
-            out var price)
-            ? price
-            : 0;
     }
 
     private static string ToAbsoluteUrl(string? url) =>

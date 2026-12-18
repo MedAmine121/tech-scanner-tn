@@ -52,7 +52,7 @@ public sealed class SpacenetScraperService : IWebScraper
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
-                    await ScrapeCategoryAsync(category, processedReferences, () => Interlocked.Increment(ref totalIngested), ct);
+                    await ScrapeCategoryAsync(category, processedReferences, count => Interlocked.Add(ref totalIngested, count), ct);
                 });
 
             _logger.LogInformation("Spacenet scraping completed. Ingested {ProductCount} unique products.", totalIngested);
@@ -205,7 +205,7 @@ public sealed class SpacenetScraperService : IWebScraper
     private async Task ScrapeCategoryAsync(
         CategoryDto category,
         ConcurrentDictionary<string, byte> processedReferences,
-        Action onProductIngested,
+        Action<int> onProductsIngested,
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(ClientName);
@@ -246,14 +246,20 @@ public sealed class SpacenetScraperService : IWebScraper
                 "//div[contains(@class,'field-product-item') and contains(@class,'product-miniature')]")
                 ?? Enumerable.Empty<HtmlNode>();
 
+            var pageItems = new List<ScrapedProductItem>();
             foreach (var card in productNodes)
             {
                 var item = ParseProduct(card, category);
                 if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
                 {
-                    await _ingestionService.IngestProductAsync(item, cancellationToken);
-                    onProductIngested();
+                    pageItems.Add(item);
                 }
+            }
+
+            if (pageItems.Count > 0)
+            {
+                var ingestedCount = await _ingestionService.IngestBatchAsync(pageItems, cancellationToken);
+                onProductsIngested(ingestedCount);
             }
 
             pageUrl = GetNextPageUrl(document);
@@ -276,8 +282,8 @@ public sealed class SpacenetScraperService : IWebScraper
         var priceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'price')]");
         var regularPriceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'regular-price')]");
 
-        decimal price = ParsePrice(priceSpan?.InnerText);
-        decimal regularPrice = ParsePrice(regularPriceSpan?.InnerText);
+        decimal price = PriceParser.Parse(priceSpan?.InnerText);
+        decimal regularPrice = PriceParser.Parse(regularPriceSpan?.InnerText);
         decimal finalPrice = price;
         if (regularPrice <= 0 || regularPrice < price)
         {
@@ -330,29 +336,6 @@ public sealed class SpacenetScraperService : IWebScraper
         var nextLink = document.DocumentNode.SelectSingleNode(
             "//nav[contains(@class,'pagination')]//ul[contains(@class,'page-list')]//li//a[contains(@class,'next')][@href]");
         return nextLink?.GetAttributeValue("href", null);
-    }
-
-    private static decimal ParsePrice(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return 0;
-
-        var normalized = HtmlEntity.DeEntitize(value)
-            .Replace('\u00a0', ' ')
-            .Replace(" ", string.Empty)
-            .Replace("DT", string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Trim();
-
-        var match = Regex.Match(normalized, @"\d+(?:[.,]\d+)?");
-        if (match.Success && decimal.TryParse(
-            match.Value.Replace(',', '.'),
-            NumberStyles.Number,
-            CultureInfo.InvariantCulture,
-            out var price))
-        {
-            return price;
-        }
-        return 0;
     }
 
     private static string ToAbsoluteUrl(string? url) =>
