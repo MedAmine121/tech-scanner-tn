@@ -41,13 +41,18 @@ public sealed class TunisiaNetScraper : IWebScraper
 
         try
         {
-            var categories = (await GetCategoriesAsync(cancellationToken)).ToArray();
-            await _ingestionService.StoreRetailerCategoriesAsync("TUNISIANET", categories, cancellationToken);
+            var categoryTree = await GetCategoryTreeAsync(cancellationToken);
+            await _ingestionService.StoreRetailerCategoriesAsync("TUNISIANET", categoryTree.AllCategories, cancellationToken);
+
+            _logger.LogInformation(
+                "TunisiaNet discovered {TotalCategories} categories; crawling {LeafCategories} leaf catalog categories.",
+                categoryTree.AllCategories.Count,
+                categoryTree.CrawlCategories.Count);
 
             var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
             await Parallel.ForEachAsync(
-                categories,
+                categoryTree.CrawlCategories,
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
@@ -56,7 +61,7 @@ public sealed class TunisiaNetScraper : IWebScraper
 
             _logger.LogInformation(
                 "TunisiaNet scraping completed. Stored {CategoryCount} categories and ingested {ProductCount} unique products.",
-                categories.Length,
+                categoryTree.AllCategories.Count,
                 totalIngested);
 
             await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, null, cancellationToken);
@@ -72,6 +77,11 @@ public sealed class TunisiaNetScraper : IWebScraper
 
     public async Task<IEnumerable<CategoryDto>> GetCategoriesAsync(CancellationToken cancellationToken = default)
     {
+        return (await GetCategoryTreeAsync(cancellationToken)).AllCategories;
+    }
+
+    private async Task<CategoryParseResult> GetCategoryTreeAsync(CancellationToken cancellationToken = default)
+    {
         try
         {
             var client = _httpClientFactory.CreateClient(ClientName);
@@ -79,7 +89,7 @@ public sealed class TunisiaNetScraper : IWebScraper
             response.EnsureSuccessStatusCode();
 
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ParseCategories(html);
+            return ParseCategoryTree(html);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -92,7 +102,10 @@ public sealed class TunisiaNetScraper : IWebScraper
         }
     }
 
-    private static IReadOnlyList<CategoryDto> ParseCategories(string html)
+    internal static IReadOnlyList<CategoryDto> ParseCategories(string html) =>
+        ParseCategoryTree(html).AllCategories;
+
+    internal static CategoryParseResult ParseCategoryTree(string html)
     {
         var document = new HtmlDocument();
         document.LoadHtml(html);
@@ -101,10 +114,10 @@ public sealed class TunisiaNetScraper : IWebScraper
             "//div[contains(concat(' ', normalize-space(@class), ' '), ' menu-vertical ')]");
         if (menu is null)
         {
-            return [];
+            return new CategoryParseResult([], []);
         }
 
-        var categories = new List<CategoryDto>();
+        var parsed = new List<ParsedCategory>();
         var topLevelItems = menu.SelectNodes(
             "./ul[contains(concat(' ', normalize-space(@class), ' '), ' menu-content ')]/li[contains(concat(' ', normalize-space(@class), ' '), ' level-1 ')]")
             ?? Enumerable.Empty<HtmlNode>();
@@ -118,27 +131,145 @@ public sealed class TunisiaNetScraper : IWebScraper
                 continue;
             }
 
-            var childLinks = item.SelectNodes(
-                "./div[contains(concat(' ', normalize-space(@class), ' '), ' wb-sub-menu ')]//a[@href]")
-                ?? Enumerable.Empty<HtmlNode>();
+            var subMenu = item.SelectSingleNode(
+                "./div[contains(concat(' ', normalize-space(@class), ' '), ' wb-sub-menu ')]");
+            var visitedLinks = new HashSet<HtmlNode>();
             var foundChild = false;
 
-            foreach (var childLink in childLinks)
+            if (subMenu is not null)
             {
-                foundChild |= AddCategory(menuLabel, CleanText(childLink.InnerText), childLink.GetAttributeValue("href", string.Empty), categories);
+                var columns = subMenu.SelectNodes(
+                    ".//ul[./li[contains(concat(' ', normalize-space(@class), ' '), ' item-header ') or contains(concat(' ', normalize-space(@class), ' '), ' item-line ')]]")
+                    ?? Enumerable.Empty<HtmlNode>();
+
+                foreach (var column in columns)
+                {
+                    int? currentHeaderIndex = null;
+                    string? currentHeaderUrl = null;
+
+                    var listItems = column.SelectNodes("./li") ?? Enumerable.Empty<HtmlNode>();
+                    foreach (var li in listItems)
+                    {
+                        if (HasClass(li, "item-header"))
+                        {
+                            currentHeaderIndex = null;
+                            currentHeaderUrl = null;
+
+                            var link = li.SelectSingleNode(".//a[@href]");
+                            if (link is null)
+                            {
+                                continue;
+                            }
+
+                            visitedLinks.Add(link);
+                            var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                            if (dto is not null)
+                            {
+                                parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                                currentHeaderIndex = parsed.Count - 1;
+                                currentHeaderUrl = dto.Url;
+                                foundChild = true;
+                            }
+                        }
+                        else if (HasClass(li, "item-line"))
+                        {
+                            var lineLinks = li.SelectNodes(".//a[@href]") ?? Enumerable.Empty<HtmlNode>();
+                            foreach (var link in lineLinks)
+                            {
+                                visitedLinks.Add(link);
+                                var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                                if (dto is null)
+                                {
+                                    continue;
+                                }
+
+                                parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                                foundChild = true;
+
+                                if (currentHeaderIndex.HasValue
+                                    && !CategoryCrawlFilter.IsSameUrl(dto.Url, currentHeaderUrl)
+                                    && !CategoryCrawlFilter.IsNonCatalogCategory(dto))
+                                {
+                                    parsed[currentHeaderIndex.Value] = parsed[currentHeaderIndex.Value] with { IsLeaf = false };
+                                }
+                            }
+                        }
+                        else
+                        {
+                            currentHeaderIndex = null;
+                            currentHeaderUrl = null;
+
+                            var otherLinks = li.SelectNodes(".//a[@href]") ?? Enumerable.Empty<HtmlNode>();
+                            foreach (var link in otherLinks)
+                            {
+                                visitedLinks.Add(link);
+                                var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                                if (dto is not null)
+                                {
+                                    parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                                    foundChild = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                var remainingLinks = subMenu.SelectNodes(".//a[@href]") ?? Enumerable.Empty<HtmlNode>();
+                foreach (var link in remainingLinks)
+                {
+                    if (!visitedLinks.Add(link))
+                    {
+                        continue;
+                    }
+
+                    var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                    if (dto is not null)
+                    {
+                        parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                        foundChild = true;
+                    }
+                }
             }
 
             if (!foundChild)
             {
                 var standaloneLink = item.SelectSingleNode(
                     "./div[contains(concat(' ', normalize-space(@class), ' '), ' icon-drop-mobile ')]//a[@href]");
-                AddCategory(menuLabel, menuLabel, standaloneLink?.GetAttributeValue("href", string.Empty), categories);
+                var dto = TryCreateCategory(menuLabel, menuLabel, standaloneLink?.GetAttributeValue("href", string.Empty));
+                if (dto is not null)
+                {
+                    parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                }
             }
         }
 
-        return categories
+        var allCategories = parsed
+            .Select(p => p.Category)
             .DistinctBy(category => category.Url, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+
+        var crawlCategories = CategoryCrawlFilter.SelectCrawlCategories(parsed);
+
+        return new CategoryParseResult(allCategories, crawlCategories);
+    }
+
+    private static bool HasClass(HtmlNode node, string className)
+    {
+        var classAttr = node.GetAttributeValue("class", string.Empty);
+        if (string.IsNullOrWhiteSpace(classAttr))
+        {
+            return false;
+        }
+
+        foreach (var token in classAttr.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.Equals(className, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task ScrapeCategoryAsync(
@@ -263,17 +394,14 @@ public sealed class TunisiaNetScraper : IWebScraper
         return nextLink is null ? null : ToAbsoluteUrl(nextLink.GetAttributeValue("href", string.Empty));
     }
 
-    private static bool AddCategory(string parentCategory, string title, string? url, ICollection<CategoryDto> categories)
+    private static CategoryDto? TryCreateCategory(string parentCategory, string title, string? url)
     {
-        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(url)
-            || url.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
-            || url.StartsWith('#'))
+        if (string.IsNullOrWhiteSpace(title) || !CategoryCrawlFilter.IsValidCategoryUrl(url))
         {
-            return false;
+            return null;
         }
 
-        categories.Add(new CategoryDto(parentCategory, title, new Uri(TunisiaNetBaseUri, url).AbsoluteUri));
-        return true;
+        return new CategoryDto(parentCategory, title, new Uri(TunisiaNetBaseUri, url!).AbsoluteUri);
     }
 
     private static string ToAbsoluteUrl(string? url) =>
