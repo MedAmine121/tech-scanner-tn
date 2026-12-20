@@ -42,13 +42,18 @@ public sealed class SpacenetScraperService : IWebScraper
 
         try
         {
-            var categories = (await GetCategoriesAsync(cancellationToken)).ToArray();
-            await _ingestionService.StoreRetailerCategoriesAsync("SPACENET", categories, cancellationToken);
+            var categoryTree = await GetCategoryTreeAsync(cancellationToken);
+            await _ingestionService.StoreRetailerCategoriesAsync("SPACENET", categoryTree.AllCategories, cancellationToken);
+
+            _logger.LogInformation(
+                "Spacenet discovered {TotalCategories} categories; crawling {LeafCategories} leaf catalog categories.",
+                categoryTree.AllCategories.Count,
+                categoryTree.CrawlCategories.Count);
 
             var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
             await Parallel.ForEachAsync(
-                categories.Where(c => !string.IsNullOrWhiteSpace(c.Url)),
+                categoryTree.CrawlCategories,
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
@@ -70,6 +75,12 @@ public sealed class SpacenetScraperService : IWebScraper
     public async Task<IEnumerable<CategoryDto>> GetCategoriesAsync(
         CancellationToken cancellationToken = default)
     {
+        return (await GetCategoryTreeAsync(cancellationToken)).AllCategories;
+    }
+
+    private async Task<CategoryParseResult> GetCategoryTreeAsync(
+        CancellationToken cancellationToken = default)
+    {
         try
         {
             var client = _httpClientFactory.CreateClient(ClientName);
@@ -77,7 +88,7 @@ public sealed class SpacenetScraperService : IWebScraper
             response.EnsureSuccessStatusCode();
 
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ParseCategories(html);
+            return ParseCategoryTree(html);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -95,15 +106,18 @@ public sealed class SpacenetScraperService : IWebScraper
         }
     }
 
-    internal static IReadOnlyList<CategoryDto> ParseCategories(string html)
+    internal static IReadOnlyList<CategoryDto> ParseCategories(string html) =>
+        ParseCategoryTree(html).AllCategories;
+
+    internal static CategoryParseResult ParseCategoryTree(string html)
     {
         var document = new HtmlDocument();
         document.LoadHtml(html);
 
-        var categories = new List<CategoryDto>();
+        var parsed = new List<ParsedCategory>();
         var menuNode = document.DocumentNode.SelectSingleNode("//div[@id='sp-vermegamenu' or contains(@class,'sp-vermegamenu')]");
         if (menuNode == null)
-            return categories;
+            return new CategoryParseResult([], []);
 
         var topLevelItems = menuNode.SelectNodes(".//li[contains(@class,'item-1')]")
             ?? Enumerable.Empty<HtmlNode>();
@@ -116,8 +130,10 @@ public sealed class SpacenetScraperService : IWebScraper
 
             var parentCategory = ExtractTitle(parentLink);
             var parentUrl = parentLink.GetAttributeValue("href", string.Empty);
+            var parentDto = TryCreateCategory(string.Empty, parentCategory, parentUrl);
 
-            AddCategory(string.Empty, parentCategory, parentUrl, categories);
+            var topChildren = new List<ParsedCategory>();
+            var topItemHasCatalogChild = false;
 
             var subItems = topItem.SelectNodes(".//ul[contains(@class,'level-2')]/li[contains(@class,'item-2')]")
                 ?? topItem.SelectNodes(".//div[contains(@class,'dropdown-menu')]//li[contains(@class,'cat-child')]")
@@ -131,8 +147,10 @@ public sealed class SpacenetScraperService : IWebScraper
 
                 var subTitle = ExtractTitle(subLink);
                 var subUrl = subLink.GetAttributeValue("href", string.Empty);
+                var subDto = TryCreateCategory(parentCategory, subTitle, subUrl);
 
-                AddCategory(parentCategory, subTitle, subUrl, categories);
+                var thirdParsed = new List<ParsedCategory>();
+                var subHasCatalogChild = false;
 
                 var thirdLevelItems = subItem.SelectNodes(".//ul[contains(@class,'level-3')]//li[contains(@class,'item-3')]//a[@href]")
                     ?? Enumerable.Empty<HtmlNode>();
@@ -141,33 +159,69 @@ public sealed class SpacenetScraperService : IWebScraper
                 {
                     var thirdTitle = ExtractTitle(thirdLink);
                     var thirdUrl = thirdLink.GetAttributeValue("href", string.Empty);
+                    var thirdDto = TryCreateCategory(subTitle, thirdTitle, thirdUrl);
 
-                    AddCategory(subTitle, thirdTitle, thirdUrl, categories);
+                    if (thirdDto is null)
+                    {
+                        continue;
+                    }
+
+                    thirdParsed.Add(new ParsedCategory(thirdDto, IsLeaf: true));
+
+                    if (!CategoryCrawlFilter.IsSameUrl(thirdDto.Url, subDto?.Url)
+                        && !CategoryCrawlFilter.IsNonCatalogCategory(thirdDto))
+                    {
+                        subHasCatalogChild = true;
+                        topItemHasCatalogChild = true;
+                    }
                 }
+
+                if (subDto is not null)
+                {
+                    topChildren.Add(new ParsedCategory(subDto, IsLeaf: !subHasCatalogChild));
+
+                    if (!CategoryCrawlFilter.IsSameUrl(subDto.Url, parentDto?.Url)
+                        && !CategoryCrawlFilter.IsNonCatalogCategory(subDto))
+                    {
+                        topItemHasCatalogChild = true;
+                    }
+                }
+
+                topChildren.AddRange(thirdParsed);
             }
+
+            if (parentDto is not null)
+            {
+                parsed.Add(new ParsedCategory(parentDto, IsLeaf: !topItemHasCatalogChild));
+            }
+
+            parsed.AddRange(topChildren);
         }
 
-        return categories
+        var allCategories = parsed
+            .Select(p => p.Category)
             .DistinctBy(c => c.Url, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+
+        var crawlCategories = CategoryCrawlFilter.SelectCrawlCategories(parsed);
+
+        return new CategoryParseResult(allCategories, crawlCategories);
     }
 
-    private static bool AddCategory(
+    private static CategoryDto? TryCreateCategory(
         string parentCategory,
         string title,
-        string? url,
-        List<CategoryDto> categories)
+        string? url)
     {
-        if (string.IsNullOrWhiteSpace(title) || !IsValidUrl(url))
+        if (string.IsNullOrWhiteSpace(title) || !CategoryCrawlFilter.IsValidCategoryUrl(url))
         {
-            return false;
+            return null;
         }
 
-        categories.Add(new CategoryDto(
+        return new CategoryDto(
             parentCategory,
             title,
-            ToAbsoluteUrl(url)));
-        return true;
+            ToAbsoluteUrl(url));
     }
 
     private static string ExtractTitle(HtmlNode linkNode)
@@ -185,21 +239,6 @@ public sealed class SpacenetScraperService : IWebScraper
         }
 
         return CleanText(linkNode.InnerText);
-    }
-
-    private static bool IsValidUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            return false;
-        }
-
-        if (url.StartsWith('#') || url.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return true;
     }
 
     private async Task ScrapeCategoryAsync(

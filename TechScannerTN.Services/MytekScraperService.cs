@@ -41,13 +41,18 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
 
         try
         {
-            var categories = (await GetCategoriesAsync(cancellationToken)).ToArray();
-            await _ingestionService.StoreRetailerCategoriesAsync("MYTEK", categories, cancellationToken);
+            var categoryTree = await GetCategoryTreeAsync(cancellationToken);
+            await _ingestionService.StoreRetailerCategoriesAsync("MYTEK", categoryTree.AllCategories, cancellationToken);
+
+            _logger.LogInformation(
+                "Mytek discovered {TotalCategories} categories; crawling {LeafCategories} leaf catalog categories.",
+                categoryTree.AllCategories.Count,
+                categoryTree.CrawlCategories.Count);
 
             var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
             await Parallel.ForEachAsync(
-                categories.Where(category => !string.IsNullOrWhiteSpace(category.Url)),
+                categoryTree.CrawlCategories,
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
@@ -69,6 +74,12 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
     public async Task<IEnumerable<CategoryDto>> GetCategoriesAsync(
         CancellationToken cancellationToken = default)
     {
+        return (await GetCategoryTreeAsync(cancellationToken)).AllCategories;
+    }
+
+    private async Task<CategoryParseResult> GetCategoryTreeAsync(
+        CancellationToken cancellationToken = default)
+    {
         try
         {
             var client = _httpClientFactory.CreateClient(ClientName);
@@ -76,7 +87,7 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
             response.EnsureSuccessStatusCode();
 
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ParseCategories(html);
+            return ParseCategoryTree(html);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -94,12 +105,15 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
         }
     }
 
-    private static IReadOnlyList<CategoryDto> ParseCategories(string html)
+    internal static IReadOnlyList<CategoryDto> ParseCategories(string html) =>
+        ParseCategoryTree(html).AllCategories;
+
+    internal static CategoryParseResult ParseCategoryTree(string html)
     {
         var document = new HtmlDocument();
         document.LoadHtml(html);
 
-        var categories = new List<CategoryDto>();
+        var parsed = new List<ParsedCategory>();
         var roots = document.DocumentNode.SelectNodes(
             "//li[contains(concat(' ', normalize-space(@class), ' '), ' rootverticalnav ')]")
             ?? Enumerable.Empty<HtmlNode>();
@@ -114,11 +128,42 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
                 continue;
             }
 
-            AddLinkedItems(
-                root.SelectNodes(".//div[contains(concat(' ', normalize-space(@class), ' '), ' title_normal ')]//a[@href]")
-                    ?? Enumerable.Empty<HtmlNode>(),
-                parentCategory,
-                categories);
+            var titleDivs = root.SelectNodes(
+                ".//div[contains(concat(' ', normalize-space(@class), ' '), ' title_normal ')]")
+                ?? Enumerable.Empty<HtmlNode>();
+
+            foreach (var titleDiv in titleDivs)
+            {
+                var links = titleDiv.SelectNodes(".//a[@href]") ?? Enumerable.Empty<HtmlNode>();
+                var titleDtos = new List<CategoryDto>();
+                var titleUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var link in links)
+                {
+                    var dto = TryCreateCategory(parentCategory, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                    if (dto is null)
+                    {
+                        continue;
+                    }
+
+                    titleDtos.Add(dto);
+                    if (!string.IsNullOrWhiteSpace(dto.Url))
+                    {
+                        titleUrls.Add(dto.Url);
+                    }
+                }
+
+                if (titleDtos.Count == 0)
+                {
+                    continue;
+                }
+
+                var hasCatalogLevelThreeChildren = HasCatalogLevelThreeChildren(titleDiv, root, parentCategory, titleUrls);
+                foreach (var dto in titleDtos)
+                {
+                    parsed.Add(new ParsedCategory(dto, IsLeaf: !hasCatalogLevelThreeChildren));
+                }
+            }
 
             var levelThreeItems = root.SelectNodes(
                 ".//ul[contains(concat(' ', normalize-space(@class), ' '), ' level3-popup ')]//span[contains(concat(' ', normalize-space(@class), ' '), ' level3-name ')]")
@@ -126,16 +171,149 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
 
             foreach (var item in levelThreeItems)
             {
-                var link = item.Ancestors("a").FirstOrDefault(node => node.Attributes["href"] is not null)
-                    ?? item.SelectSingleNode("ancestor::li[1]//a[@href]");
-
-                AddCategory(parentCategory, CleanText(item.InnerText), link?.GetAttributeValue("href", string.Empty), categories);
+                var dto = CreateLevelThreeCategory(item, parentCategory);
+                if (dto is not null)
+                {
+                    parsed.Add(new ParsedCategory(dto, IsLeaf: true));
+                }
             }
         }
 
-        return categories
+        var allCategories = parsed
+            .Select(p => p.Category)
             .DistinctBy(category => new { category.ParentCategory, category.Title, category.Url })
             .ToArray();
+
+        var crawlCategories = CategoryCrawlFilter.SelectCrawlCategories(parsed);
+
+        return new CategoryParseResult(allCategories, crawlCategories);
+    }
+
+    private static bool HasCatalogLevelThreeChildren(
+        HtmlNode titleDiv,
+        HtmlNode root,
+        string parentCategory,
+        HashSet<string> titleUrls)
+    {
+        var container = titleDiv;
+        while (container.ParentNode is not null
+            && container.ParentNode != root
+            && CountTitleNormalNodes(container.ParentNode) == 1)
+        {
+            container = container.ParentNode;
+        }
+
+        var descendantPopups = container.SelectNodes(
+            ".//ul[contains(concat(' ', normalize-space(@class), ' '), ' level3-popup ')]");
+        if (PopupNodesContainCatalogChild(descendantPopups, parentCategory, titleUrls))
+        {
+            return true;
+        }
+
+        for (var sibling = container.NextSibling; sibling is not null; sibling = sibling.NextSibling)
+        {
+            if (sibling.NodeType != HtmlNodeType.Element)
+            {
+                continue;
+            }
+
+            if (HasClass(sibling, "title_normal")
+                || sibling.SelectSingleNode(".//div[contains(concat(' ', normalize-space(@class), ' '), ' title_normal ')]") is not null)
+            {
+                break;
+            }
+
+            if (sibling.Name.Equals("ul", StringComparison.OrdinalIgnoreCase) && HasClass(sibling, "level3-popup"))
+            {
+                if (PopupNodesContainCatalogChild([sibling], parentCategory, titleUrls))
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                var siblingPopups = sibling.SelectNodes(
+                    ".//ul[contains(concat(' ', normalize-space(@class), ' '), ' level3-popup ')]");
+                if (PopupNodesContainCatalogChild(siblingPopups, parentCategory, titleUrls))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool PopupNodesContainCatalogChild(
+        IEnumerable<HtmlNode>? popupNodes,
+        string parentCategory,
+        HashSet<string> titleUrls)
+    {
+        if (popupNodes is null)
+        {
+            return false;
+        }
+
+        foreach (var popup in popupNodes)
+        {
+            var levelThreeItems = popup.SelectNodes(
+                ".//span[contains(concat(' ', normalize-space(@class), ' '), ' level3-name ')]");
+            if (levelThreeItems is null)
+            {
+                continue;
+            }
+
+            foreach (var item in levelThreeItems)
+            {
+                var dto = CreateLevelThreeCategory(item, parentCategory);
+                if (dto is null || string.IsNullOrWhiteSpace(dto.Url))
+                {
+                    continue;
+                }
+
+                if (titleUrls.Any(titleUrl => CategoryCrawlFilter.IsSameUrl(dto.Url, titleUrl)))
+                {
+                    continue;
+                }
+
+                if (!CategoryCrawlFilter.IsNonCatalogCategory(dto))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static CategoryDto? CreateLevelThreeCategory(HtmlNode item, string parentCategory)
+    {
+        var link = item.Ancestors("a").FirstOrDefault(node => node.Attributes["href"] is not null)
+            ?? item.SelectSingleNode("ancestor::li[1]//a[@href]");
+
+        return TryCreateCategory(parentCategory, CleanText(item.InnerText), link?.GetAttributeValue("href", string.Empty));
+    }
+
+    private static int CountTitleNormalNodes(HtmlNode node) =>
+        node.SelectNodes(".//div[contains(concat(' ', normalize-space(@class), ' '), ' title_normal ')]")?.Count ?? 0;
+
+    private static bool HasClass(HtmlNode node, string className)
+    {
+        var classAttr = node.GetAttributeValue("class", string.Empty);
+        if (string.IsNullOrWhiteSpace(classAttr))
+        {
+            return false;
+        }
+
+        foreach (var token in classAttr.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (token.Equals(className, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task ScrapeCategoryAsync(
@@ -295,28 +473,17 @@ public sealed class MytekScraperService : IMytekScraperService, IWebScraper
     private static string FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? string.Empty;
 
-    private static void AddLinkedItems(
-        IEnumerable<HtmlNode> links,
-        string parentCategory,
-        ICollection<CategoryDto> categories)
-    {
-        foreach (var link in links)
-        {
-            AddCategory(parentCategory, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty), categories);
-        }
-    }
-
-    private static void AddCategory(string parentCategory, string title, string? url, ICollection<CategoryDto> categories)
+    private static CategoryDto? TryCreateCategory(string parentCategory, string title, string? url)
     {
         if (string.IsNullOrWhiteSpace(title))
         {
-            return;
+            return null;
         }
 
-        categories.Add(new CategoryDto(
+        return new CategoryDto(
             parentCategory,
             title,
-            string.IsNullOrWhiteSpace(url) ? string.Empty : new Uri(new Uri("https://www.mytek.tn/"), url).AbsoluteUri));
+            CategoryCrawlFilter.IsValidCategoryUrl(url) ? ToAbsoluteUrl(url) : string.Empty);
     }
 
     private static string CleanText(string? value) => HtmlEntity.DeEntitize(value ?? string.Empty).Trim();
