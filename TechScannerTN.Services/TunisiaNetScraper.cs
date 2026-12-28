@@ -50,14 +50,31 @@ public sealed class TunisiaNetScraper : IWebScraper
                 categoryTree.CrawlCategories.Count);
 
             var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var failedCategories = 0;
 
             await Parallel.ForEachAsync(
                 categoryTree.CrawlCategories,
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
-                    await ScrapeCategoryAsync(category, processedReferences, count => Interlocked.Add(ref totalIngested, count), ct);
+                    await ScrapeCategoryAsync(
+                        category,
+                        processedReferences,
+                        count => Interlocked.Add(ref totalIngested, count),
+                        () => Interlocked.Increment(ref failedCategories),
+                        ct);
                 });
+
+            if (failedCategories == 0)
+            {
+                await _ingestionService.DeactivateStaleListingsAsync("TUNISIANET", session.StartedAt, totalIngested, cancellationToken);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Skipping TunisiaNet stale listing deactivation because {FailedCategories} categories failed to fetch.",
+                    failedCategories);
+            }
 
             _logger.LogInformation(
                 "TunisiaNet scraping completed. Stored {CategoryCount} categories and ingested {ProductCount} unique products.",
@@ -276,6 +293,7 @@ public sealed class TunisiaNetScraper : IWebScraper
         CategoryDto category,
         ConcurrentDictionary<string, byte> processedReferences,
         Action<int> onProductsIngested,
+        Action onCategoryFailed,
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(ClientName);
@@ -294,6 +312,7 @@ public sealed class TunisiaNetScraper : IWebScraper
                         "Failed to fetch TunisiaNet category page {PageUrl}. Status code: {StatusCode}",
                         pageUrl,
                         response.StatusCode);
+                    onCategoryFailed();
                     return;
                 }
 
@@ -306,6 +325,7 @@ public sealed class TunisiaNetScraper : IWebScraper
             catch (Exception exception)
             {
                 _logger.LogWarning(exception, "Failed to fetch TunisiaNet category page {PageUrl}", pageUrl);
+                onCategoryFailed();
                 return;
             }
 
@@ -367,12 +387,18 @@ public sealed class TunisiaNetScraper : IWebScraper
         if (regularPrice <= 0 || regularPrice < finalPrice) regularPrice = finalPrice;
 
         var isInStock = card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' in-stock ')]") is not null;
+        var ean = CleanText(article?.GetAttributeValue("data-ean", string.Empty));
+        if (string.IsNullOrWhiteSpace(ean))
+        {
+            ean = CleanText(card.SelectSingleNode(".//*[@itemprop='gtin13' or @itemprop='gtin']")?.GetAttributeValue("content", string.Empty));
+        }
 
         return new ScrapedProductItem
         {
             RetailerCode = "TUNISIANET",
             RetailerProductId = productId,
             RetailerSku = reference,
+            Ean = string.IsNullOrWhiteSpace(ean) ? null : ean,
             Title = CleanText(titleLink.InnerText),
             ProductUrl = ToAbsoluteUrl(titleLink.GetAttributeValue("href", string.Empty)),
             ImageUrl = ToAbsoluteUrl(image?.GetAttributeValue("src", string.Empty)),

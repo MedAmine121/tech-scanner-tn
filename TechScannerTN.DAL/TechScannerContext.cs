@@ -177,7 +177,9 @@ public class TechScannerContext : DbContext
             entity.Property(e => e.HistoricalLowPrice).HasPrecision(18, 3);
             entity.Property(e => e.HistoricalHighPrice).HasPrecision(18, 3);
 
-            entity.HasIndex(e => e.NormalizedSku);
+            entity.HasIndex(e => e.NormalizedSku)
+                .IsUnique()
+                .HasFilter("[NormalizedSku] IS NOT NULL AND [NormalizedSku] <> ''");
             entity.HasIndex(e => e.MinPrice);
             entity.HasIndex(e => e.Title);
 

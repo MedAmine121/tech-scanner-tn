@@ -10,6 +10,8 @@ public record ScrapedProductItem
     public required string RetailerCode { get; init; } // e.g. "MYTEK", "TUNISIANET", "SPACENET"
     public string RetailerProductId { get; init; } = string.Empty;
     public required string RetailerSku { get; init; } // Store reference
+    public bool IsSyntheticSku { get; init; } // True when RetailerSku is a fallback store ID, not a manufacturer SKU
+    public string? Ean { get; init; } // Optional EAN/GTIN barcode for secondary cross-store matching
     public required string Title { get; init; }
     public required string ProductUrl { get; init; }
     public string? ImageUrl { get; init; }

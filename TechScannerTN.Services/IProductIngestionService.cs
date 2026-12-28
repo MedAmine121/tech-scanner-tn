@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,6 +41,17 @@ public interface IProductIngestionService
         int newItemsCount,
         int priceChangesCount,
         string? errorMessage = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deactivates active listings for a retailer that were not seen since <paramref name="seenSinceUtc"/>,
+    /// guarded by a minimum coverage threshold so partial or broken scrapes cannot wipe the catalog.
+    /// Recalculates affected canonical product aggregates and invalidates the catalog cache.
+    /// </summary>
+    Task<int> DeactivateStaleListingsAsync(
+        string retailerCode,
+        DateTime seenSinceUtc,
+        int itemsScraped,
         CancellationToken cancellationToken = default);
 }
 

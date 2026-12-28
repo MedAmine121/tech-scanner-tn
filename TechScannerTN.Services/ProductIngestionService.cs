@@ -18,6 +18,9 @@ public partial class ProductIngestionService : IProductIngestionService
 {
     private const decimal SuspiciousPriceDropRatio = 0.15m;
     private const decimal SuspiciousPriceDropMinBaseline = 50m;
+    private const decimal StaleDeactivationMinCoverageRatio = 0.80m;
+
+    private readonly record struct ResolvedCategory(int Id, int? ParentCategoryId);
 
     private readonly IDbContextFactory<TechScannerContext> _contextFactory;
     private readonly ILogger<ProductIngestionService> _logger;
@@ -25,7 +28,8 @@ public partial class ProductIngestionService : IProductIngestionService
 
     private readonly ConcurrentDictionary<string, int> _retailerIdCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _brandIdCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, int> _categoryIdCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ResolvedCategory> _categoryCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<int, int?> _categoryParentByIdCache = new();
 
     public ProductIngestionService(
         IDbContextFactory<TechScannerContext> contextFactory,
@@ -43,19 +47,21 @@ public partial class ProductIngestionService : IProductIngestionService
         var now = DateTime.UtcNow;
 
         var retailerId = await GetRetailerIdAsync(context, item.RetailerCode, cancellationToken);
-        var cleanSku = NormalizeSku(item.RetailerSku);
+        var cleanSku = item.IsSyntheticSku ? string.Empty : NormalizeSku(item.RetailerSku);
+        var normalizedEan = NormalizeEan(item.Ean);
 
-        // 1. Resolve Brand and Category if provided (with instance-level cache)
+        // 1. Resolve Brand and unified Category if provided (with instance-level cache)
         int? brandId = null;
         if (!string.IsNullOrWhiteSpace(item.Manufacturer))
         {
             brandId = await GetOrCreateBrandIdAsync(context, item.Manufacturer, cancellationToken);
         }
 
-        int? categoryId = null;
-        if (!string.IsNullOrWhiteSpace(item.RawCategory))
+        ResolvedCategory? resolvedCategory = null;
+        var categoryDef = CategoryTaxonomy.Resolve(item.RawCategory);
+        if (categoryDef != null)
         {
-            categoryId = await GetOrCreateCategoryIdAsync(context, item.RawCategory, cancellationToken);
+            resolvedCategory = await GetOrCreateCategoryAsync(context, categoryDef, cancellationToken);
         }
 
         // 2. Lookup existing listing for this retailer & SKU
@@ -66,7 +72,7 @@ public partial class ProductIngestionService : IProductIngestionService
         var (effectiveFinalPrice, effectiveRegularPrice) = NormalizePrices(item, listing);
         var (isNewListing, hasPriceChanged) = ApplyListingState(context, listing, item, retailerId, effectiveFinalPrice, effectiveRegularPrice, now, out listing);
 
-        // 3. Resolve or match Canonical Product
+        // 3. Resolve or match Canonical Product (SKU primary, EAN secondary)
         Product? canonicalProduct = listing.Product;
 
         if (canonicalProduct == null && listing.ProductId.HasValue)
@@ -76,29 +82,43 @@ public partial class ProductIngestionService : IProductIngestionService
 
         if (canonicalProduct == null && !string.IsNullOrWhiteSpace(cleanSku))
         {
-            // Auto-match across websites by Normalized SKU
             canonicalProduct = await context.Products
                 .FirstOrDefaultAsync(p => p.NormalizedSku == cleanSku, cancellationToken);
         }
 
+        if (canonicalProduct == null && !string.IsNullOrWhiteSpace(normalizedEan))
+        {
+            canonicalProduct = await context.Products
+                .FirstOrDefaultAsync(p => p.Ean == normalizedEan, cancellationToken);
+        }
+
+        var createdNewCanonical = false;
         if (canonicalProduct == null)
         {
-            canonicalProduct = CreateCanonicalProduct(item, cleanSku, brandId, categoryId, retailerId, effectiveFinalPrice, now);
+            canonicalProduct = CreateCanonicalProduct(
+                item,
+                cleanSku,
+                normalizedEan,
+                brandId,
+                resolvedCategory?.Id,
+                retailerId,
+                effectiveFinalPrice,
+                now);
             context.Products.Add(canonicalProduct);
+            createdNewCanonical = true;
         }
         else
         {
-            canonicalProduct.BrandId ??= brandId;
-            canonicalProduct.CategoryId ??= categoryId;
-            canonicalProduct.LastPriceCheckAt = now;
+            await BackfillCanonicalProductAsync(context, canonicalProduct, item, brandId, resolvedCategory, normalizedEan, now, cancellationToken);
         }
 
         listing.Product = canonicalProduct;
 
         // 4. Record Price History ONLY when price/stock changed and price is positive
+        PriceHistory? history = null;
         if (hasPriceChanged && effectiveFinalPrice > 0m)
         {
-            var history = new PriceHistory
+            history = new PriceHistory
             {
                 ProductListing = listing,
                 Product = canonicalProduct,
@@ -112,7 +132,36 @@ public partial class ProductIngestionService : IProductIngestionService
             context.PriceHistories.Add(history);
         }
 
-        await context.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (createdNewCanonical && !string.IsNullOrWhiteSpace(cleanSku))
+        {
+            // Parallel scraper inserted the same canonical NormalizedSku concurrently; re-query and attach.
+            var existingCanonical = await context.Products
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.NormalizedSku == cleanSku, cancellationToken);
+
+            if (existingCanonical == null)
+            {
+                throw;
+            }
+
+            context.Entry(canonicalProduct).State = EntityState.Detached;
+            canonicalProduct = await context.Products.FirstAsync(p => p.Id == existingCanonical.Id, cancellationToken);
+            await BackfillCanonicalProductAsync(context, canonicalProduct, item, brandId, resolvedCategory, normalizedEan, now, cancellationToken);
+
+            listing.Product = canonicalProduct;
+            listing.ProductId = canonicalProduct.Id;
+            if (history != null)
+            {
+                history.Product = canonicalProduct;
+                history.ProductId = canonicalProduct.Id;
+            }
+
+            await context.SaveChangesAsync(cancellationToken);
+        }
 
         // 5. Recalculate canonical product aggregates only when listing is new or changed
         if (isNewListing || hasPriceChanged)
@@ -179,6 +228,7 @@ public partial class ProductIngestionService : IProductIngestionService
                     {
                         await IngestProductAsync(item, cancellationToken);
                         totalIngested++;
+                        anyCatalogChange = true;
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -210,16 +260,19 @@ public partial class ProductIngestionService : IProductIngestionService
 
         var retailerId = await GetRetailerIdAsync(context, retailerCode, cancellationToken);
 
-        // Batch-resolve Brands and Categories from cache + single IN query for misses
+        // Batch-resolve Brands and unified Categories from cache + single IN query for misses
         var brandIdsBySlug = await ResolveBrandIdsBatchAsync(
             context,
             groupItems.Select(i => i.Manufacturer),
             cancellationToken);
 
-        var categoryIdsBySlug = await ResolveCategoryIdsBatchAsync(
-            context,
-            groupItems.Select(i => i.RawCategory),
-            cancellationToken);
+        var categoryDefs = groupItems
+            .Select(i => CategoryTaxonomy.Resolve(i.RawCategory))
+            .Where(d => d != null)
+            .Cast<CanonicalCategoryDefinition>()
+            .ToList();
+
+        var categoriesBySlug = await ResolveCategoriesBatchAsync(context, categoryDefs, cancellationToken);
 
         // 1. Prefetch existing ProductListings for this retailer & batch SKUs
         var batchSkus = groupItems
@@ -238,16 +291,26 @@ public partial class ProductIngestionService : IProductIngestionService
             listingsBySku.TryAdd(existing.RetailerSku, existing);
         }
 
-        // 2. Prefetch matching canonical Products for items needing matching
+        // 2. Prefetch matching canonical Products by NormalizedSku and Ean for items needing matching
         var neededCleanSkus = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var neededEans = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in groupItems)
         {
             if (!listingsBySku.TryGetValue(item.RetailerSku, out var existing) || existing.Product == null)
             {
-                var cleanSku = NormalizeSku(item.RetailerSku);
-                if (!string.IsNullOrWhiteSpace(cleanSku))
+                if (!item.IsSyntheticSku)
                 {
-                    neededCleanSkus.Add(cleanSku);
+                    var cleanSku = NormalizeSku(item.RetailerSku);
+                    if (!string.IsNullOrWhiteSpace(cleanSku))
+                    {
+                        neededCleanSkus.Add(cleanSku);
+                    }
+                }
+
+                var normalizedEan = NormalizeEan(item.Ean);
+                if (!string.IsNullOrWhiteSpace(normalizedEan))
+                {
+                    neededEans.Add(normalizedEan);
                 }
             }
         }
@@ -269,32 +332,71 @@ public partial class ProductIngestionService : IProductIngestionService
             }
         }
 
+        var productsByEan = new Dictionary<string, Product>(StringComparer.OrdinalIgnoreCase);
+        if (neededEans.Count > 0)
+        {
+            var eanList = neededEans.ToList();
+            var matchedByEan = await context.Products
+                .Where(p => p.Ean != null && eanList.Contains(p.Ean))
+                .ToListAsync(cancellationToken);
+
+            foreach (var product in matchedByEan)
+            {
+                if (!string.IsNullOrWhiteSpace(product.Ean))
+                {
+                    productsByEan.TryAdd(product.Ean, product);
+                }
+            }
+        }
+
+        // Preload parent info for existing products whose CategoryId might be upgraded to a more specific leaf category
+        var existingCategoryIdsToCheck = listingsBySku.Values
+            .Select(l => l.Product?.CategoryId)
+            .Concat(productsBySku.Values.Select(p => p.CategoryId))
+            .Concat(productsByEan.Values.Select(p => p.CategoryId))
+            .Where(id => id.HasValue && !_categoryParentByIdCache.ContainsKey(id.Value))
+            .Select(id => id!.Value)
+            .Distinct()
+            .ToList();
+
+        if (existingCategoryIdsToCheck.Count > 0)
+        {
+            var existingCategories = await context.Categories
+                .AsNoTracking()
+                .Where(c => existingCategoryIdsToCheck.Contains(c.Id))
+                .Select(c => new { c.Id, c.ParentCategoryId })
+                .ToListAsync(cancellationToken);
+
+            foreach (var cat in existingCategories)
+            {
+                _categoryParentByIdCache[cat.Id] = cat.ParentCategoryId;
+            }
+        }
+
         // 3. Apply all upserts, canonical product links, and price history entries in memory
         var anyCatalogChange = false;
         var productsNeedingAggregateRecalc = new HashSet<Product>();
 
         foreach (var item in groupItems)
         {
-            var cleanSku = NormalizeSku(item.RetailerSku);
+            var cleanSku = item.IsSyntheticSku ? string.Empty : NormalizeSku(item.RetailerSku);
+            var normalizedEan = NormalizeEan(item.Ean);
 
             int? brandId = null;
             if (!string.IsNullOrWhiteSpace(item.Manufacturer))
             {
-                var brandSlug = GenerateSlug(item.Manufacturer.Trim(), "brand");
+                var brandSlug = SlugHelper.GenerateSlug(item.Manufacturer.Trim(), "brand");
                 if (brandIdsBySlug.TryGetValue(brandSlug, out var resolvedBrandId))
                 {
                     brandId = resolvedBrandId;
                 }
             }
 
-            int? categoryId = null;
-            if (!string.IsNullOrWhiteSpace(item.RawCategory))
+            ResolvedCategory? resolvedCategory = null;
+            var categoryDef = CategoryTaxonomy.Resolve(item.RawCategory);
+            if (categoryDef != null && categoriesBySlug.TryGetValue(categoryDef.Slug, out var foundCategory))
             {
-                var categorySlug = GenerateSlug(CleanProductTitle(item.RawCategory), "category");
-                if (categoryIdsBySlug.TryGetValue(categorySlug, out var resolvedCategoryId))
-                {
-                    categoryId = resolvedCategoryId;
-                }
+                resolvedCategory = foundCategory;
             }
 
             listingsBySku.TryGetValue(item.RetailerSku, out var existingListing);
@@ -320,21 +422,37 @@ public partial class ProductIngestionService : IProductIngestionService
                 productsBySku.TryGetValue(cleanSku, out canonicalProduct);
             }
 
+            if (canonicalProduct == null && !string.IsNullOrWhiteSpace(normalizedEan))
+            {
+                productsByEan.TryGetValue(normalizedEan, out canonicalProduct);
+            }
+
             if (canonicalProduct == null)
             {
-                canonicalProduct = CreateCanonicalProduct(item, cleanSku, brandId, categoryId, retailerId, effectiveFinalPrice, now);
+                canonicalProduct = CreateCanonicalProduct(
+                    item,
+                    cleanSku,
+                    normalizedEan,
+                    brandId,
+                    resolvedCategory?.Id,
+                    retailerId,
+                    effectiveFinalPrice,
+                    now);
                 context.Products.Add(canonicalProduct);
 
                 if (!string.IsNullOrWhiteSpace(cleanSku))
                 {
                     productsBySku[cleanSku] = canonicalProduct;
                 }
+
+                if (!string.IsNullOrWhiteSpace(normalizedEan))
+                {
+                    productsByEan[normalizedEan] = canonicalProduct;
+                }
             }
             else
             {
-                canonicalProduct.BrandId ??= brandId;
-                canonicalProduct.CategoryId ??= categoryId;
-                canonicalProduct.LastPriceCheckAt = now;
+                BackfillCanonicalProduct(canonicalProduct, item, brandId, resolvedCategory, normalizedEan, now);
             }
 
             listing.Product = canonicalProduct;
@@ -381,31 +499,66 @@ public partial class ProductIngestionService : IProductIngestionService
         var retailerId = await GetRetailerIdAsync(context, retailerCode, cancellationToken);
         var now = DateTime.UtcNow;
 
+        var categoryList = categories
+            .Where(c => !string.IsNullOrWhiteSpace(c.Url))
+            .ToList();
+
+        // Resolve canonical unified Categories for real catalog categories (skip non-catalog links like "Promotions")
+        var canonicalDefs = new List<CanonicalCategoryDefinition>();
+        var resolvedDefByUrl = new Dictionary<string, CanonicalCategoryDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var category in categoryList)
+        {
+            if (CategoryCrawlFilter.IsNonCatalogCategory(category))
+            {
+                continue;
+            }
+
+            var def = CategoryTaxonomy.Resolve(category.Title, category.ParentCategory);
+            if (def != null)
+            {
+                canonicalDefs.Add(def);
+                resolvedDefByUrl[category.Url] = def;
+            }
+        }
+
+        var categoriesBySlug = await ResolveCategoriesBatchAsync(context, canonicalDefs, cancellationToken);
+
         var existingCategories = await context.RetailerCategories
             .Where(rc => rc.RetailerId == retailerId)
             .ToDictionaryAsync(rc => rc.Url, StringComparer.OrdinalIgnoreCase, cancellationToken);
 
-        foreach (var category in categories.Where(c => !string.IsNullOrWhiteSpace(c.Url)))
+        foreach (var category in categoryList)
         {
+            int? unifiedCategoryId = null;
+            if (resolvedDefByUrl.TryGetValue(category.Url, out var def)
+                && categoriesBySlug.TryGetValue(def.Slug, out var resolved))
+            {
+                unifiedCategoryId = resolved.Id;
+            }
+
             if (existingCategories.TryGetValue(category.Url, out var existing))
             {
                 existing.Title = category.Title;
                 existing.ParentCategoryName = category.ParentCategory;
+                existing.CategoryId = unifiedCategoryId;
                 existing.LastScrapedAt = now;
                 existing.UpdatedAt = now;
             }
             else
             {
-                context.RetailerCategories.Add(new RetailerCategory
+                var created = new RetailerCategory
                 {
                     RetailerId = retailerId,
                     Url = category.Url,
                     Title = category.Title,
                     ParentCategoryName = category.ParentCategory,
+                    CategoryId = unifiedCategoryId,
                     LastScrapedAt = now,
                     CreatedAt = now,
                     UpdatedAt = now
-                });
+                };
+                context.RetailerCategories.Add(created);
+                existingCategories[category.Url] = created;
             }
         }
 
@@ -464,6 +617,97 @@ public partial class ProductIngestionService : IProductIngestionService
                 await _cacheService.InvalidateScopeAsync("catalog", cancellationToken);
             }
         }
+    }
+
+    public async Task<int> DeactivateStaleListingsAsync(
+        string retailerCode,
+        DateTime seenSinceUtc,
+        int itemsScraped,
+        CancellationToken cancellationToken = default)
+    {
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var retailerId = await GetRetailerIdAsync(context, retailerCode, cancellationToken);
+
+        var previousActiveCount = await context.ProductListings
+            .CountAsync(l => l.RetailerId == retailerId && l.IsActive, cancellationToken);
+
+        if (previousActiveCount == 0)
+        {
+            return 0;
+        }
+
+        var minimumRequired = (int)Math.Ceiling(previousActiveCount * StaleDeactivationMinCoverageRatio);
+        if (itemsScraped <= 0 || itemsScraped < minimumRequired)
+        {
+            _logger.LogWarning(
+                "Skipping stale listing deactivation for {Retailer}: scraped {ScrapedCount} items, below 80% threshold ({MinRequired}/{PreviousActive}).",
+                retailerCode,
+                itemsScraped,
+                minimumRequired,
+                previousActiveCount);
+            return 0;
+        }
+
+        var staleQuery = context.ProductListings
+            .Where(l => l.RetailerId == retailerId && l.IsActive && l.LastScrapedAt < seenSinceUtc);
+
+        var staleInfo = await staleQuery
+            .Select(l => new { l.Id, l.ProductId })
+            .ToListAsync(cancellationToken);
+
+        if (staleInfo.Count == 0)
+        {
+            return 0;
+        }
+
+        if (context.Database.IsRelational())
+        {
+            await staleQuery.ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(l => l.IsActive, false)
+                    .SetProperty(l => l.IsInStock, false),
+                cancellationToken);
+        }
+        else
+        {
+            var staleEntities = await staleQuery.ToListAsync(cancellationToken);
+            foreach (var listing in staleEntities)
+            {
+                listing.IsActive = false;
+                listing.IsInStock = false;
+            }
+
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        var affectedProductIds = staleInfo
+            .Where(s => s.ProductId.HasValue)
+            .Select(s => s.ProductId!.Value)
+            .Distinct()
+            .ToList();
+
+        if (affectedProductIds.Count > 0)
+        {
+            var affectedProducts = await context.Products
+                .Where(p => affectedProductIds.Contains(p.Id))
+                .ToListAsync(cancellationToken);
+
+            await RecalculateProductAggregatesBatchAsync(context, affectedProducts, DateTime.UtcNow, cancellationToken);
+        }
+
+        if (_cacheService != null)
+        {
+            await _cacheService.InvalidateScopeAsync("catalog", cancellationToken);
+        }
+
+        _logger.LogInformation(
+            "Deactivated {StaleCount} stale listings for {Retailer} (not seen since {SeenSinceUtc:O}) and recalculated {ProductCount} canonical products.",
+            staleInfo.Count,
+            retailerCode,
+            seenSinceUtc,
+            affectedProductIds.Count);
+
+        return staleInfo.Count;
     }
 
     private (decimal FinalPrice, decimal RegularPrice) NormalizePrices(
@@ -538,7 +782,8 @@ public partial class ProductIngestionService : IProductIngestionService
         listing = existingListing;
         var hasPriceChanged = listing.FinalPrice != effectiveFinalPrice
             || listing.RegularPrice != effectiveRegularPrice
-            || listing.IsInStock != item.IsInStock;
+            || listing.IsInStock != item.IsInStock
+            || !listing.IsActive;
 
         listing.Title = item.Title;
         listing.ProductUrl = item.ProductUrl;
@@ -570,6 +815,7 @@ public partial class ProductIngestionService : IProductIngestionService
     private static Product CreateCanonicalProduct(
         ScrapedProductItem item,
         string cleanSku,
+        string? normalizedEan,
         int? brandId,
         int? categoryId,
         int retailerId,
@@ -580,7 +826,8 @@ public partial class ProductIngestionService : IProductIngestionService
         return new Product
         {
             Title = CleanProductTitle(item.Title),
-            NormalizedSku = cleanSku,
+            NormalizedSku = string.IsNullOrEmpty(cleanSku) ? null : cleanSku,
+            Ean = normalizedEan,
             BrandId = brandId,
             CategoryId = categoryId,
             PrimaryImageUrl = item.ImageUrl,
@@ -595,6 +842,76 @@ public partial class ProductIngestionService : IProductIngestionService
             CreatedAt = now,
             UpdatedAt = now
         };
+    }
+
+    private async Task BackfillCanonicalProductAsync(
+        TechScannerContext context,
+        Product canonicalProduct,
+        ScrapedProductItem item,
+        int? brandId,
+        ResolvedCategory? resolvedCategory,
+        string? normalizedEan,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (canonicalProduct.CategoryId.HasValue
+            && resolvedCategory.HasValue
+            && resolvedCategory.Value.ParentCategoryId.HasValue
+            && !_categoryParentByIdCache.ContainsKey(canonicalProduct.CategoryId.Value))
+        {
+            var existingParentId = await context.Categories
+                .AsNoTracking()
+                .Where(c => c.Id == canonicalProduct.CategoryId.Value)
+                .Select(c => c.ParentCategoryId)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            _categoryParentByIdCache[canonicalProduct.CategoryId.Value] = existingParentId;
+        }
+
+        BackfillCanonicalProduct(canonicalProduct, item, brandId, resolvedCategory, normalizedEan, now);
+    }
+
+    private void BackfillCanonicalProduct(
+        Product canonicalProduct,
+        ScrapedProductItem item,
+        int? brandId,
+        ResolvedCategory? resolvedCategory,
+        string? normalizedEan,
+        DateTime now)
+    {
+        canonicalProduct.BrandId ??= brandId;
+
+        if (resolvedCategory.HasValue)
+        {
+            if (!canonicalProduct.CategoryId.HasValue)
+            {
+                canonicalProduct.CategoryId = resolvedCategory.Value.Id;
+            }
+            else if (resolvedCategory.Value.ParentCategoryId.HasValue
+                && _categoryParentByIdCache.TryGetValue(canonicalProduct.CategoryId.Value, out var currentParentId)
+                && !currentParentId.HasValue)
+            {
+                // Prefer a more specific child/leaf category over a root/parent category.
+                canonicalProduct.CategoryId = resolvedCategory.Value.Id;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(canonicalProduct.PrimaryImageUrl) && !string.IsNullOrWhiteSpace(item.ImageUrl))
+        {
+            canonicalProduct.PrimaryImageUrl = item.ImageUrl;
+        }
+
+        if (string.IsNullOrWhiteSpace(canonicalProduct.Description) && !string.IsNullOrWhiteSpace(item.Description))
+        {
+            canonicalProduct.Description = item.Description;
+        }
+
+        if (string.IsNullOrWhiteSpace(canonicalProduct.Ean) && !string.IsNullOrWhiteSpace(normalizedEan))
+        {
+            canonicalProduct.Ean = normalizedEan;
+        }
+
+        canonicalProduct.LastPriceCheckAt = now;
     }
 
     private static List<ScrapedProductItem> DeduplicateBatch(IEnumerable<ScrapedProductItem> items)
@@ -654,6 +971,11 @@ public partial class ProductIngestionService : IProductIngestionService
         if (activeOffers.Count == 0)
         {
             product.OffersCount = 0;
+            product.MinPrice = 0;
+            product.MaxPrice = 0;
+            product.CheapestRetailerId = null;
+            product.LastPriceCheckAt = now;
+            product.UpdatedAt = now;
             return;
         }
 
@@ -740,7 +1062,7 @@ public partial class ProductIngestionService : IProductIngestionService
             }
 
             var cleanName = raw.Trim();
-            var slug = GenerateSlug(cleanName, "brand");
+            var slug = SlugHelper.GenerateSlug(cleanName, "brand");
             namesBySlug.TryAdd(slug, cleanName);
         }
 
@@ -817,37 +1139,76 @@ public partial class ProductIngestionService : IProductIngestionService
         return result;
     }
 
-    private async Task<Dictionary<string, int>> ResolveCategoryIdsBatchAsync(
+    private async Task<Dictionary<string, ResolvedCategory>> ResolveCategoriesBatchAsync(
         TechScannerContext context,
-        IEnumerable<string?> rawCategories,
+        IReadOnlyCollection<CanonicalCategoryDefinition> categoryDefs,
         CancellationToken cancellationToken)
     {
-        var result = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var namesBySlug = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var raw in rawCategories)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                continue;
-            }
-
-            var cleanName = CleanProductTitle(raw);
-            var slug = GenerateSlug(cleanName, "category");
-            namesBySlug.TryAdd(slug, cleanName);
-        }
-
-        if (namesBySlug.Count == 0)
+        var result = new Dictionary<string, ResolvedCategory>(StringComparer.OrdinalIgnoreCase);
+        if (categoryDefs.Count == 0)
         {
             return result;
         }
 
-        var missingSlugs = new List<string>();
-        foreach (var slug in namesBySlug.Keys)
+        // First ensure all parent definitions exist so child ParentCategoryId values are populated.
+        var parentDefsBySlug = new Dictionary<string, CanonicalCategoryDefinition>(StringComparer.OrdinalIgnoreCase);
+        var childDefsBySlug = new Dictionary<string, CanonicalCategoryDefinition>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var def in categoryDefs)
         {
-            if (_categoryIdCache.TryGetValue(slug, out var cachedId))
+            if (def.Parent != null)
             {
-                result[slug] = cachedId;
+                parentDefsBySlug.TryAdd(def.Parent.Slug, def.Parent);
+                childDefsBySlug.TryAdd(def.Slug, def);
+            }
+            else
+            {
+                parentDefsBySlug.TryAdd(def.Slug, def);
+            }
+        }
+
+        var resolvedParents = await ResolveCategoryLevelAsync(context, parentDefsBySlug.Values.ToList(), null, cancellationToken);
+        foreach (var (slug, resolved) in resolvedParents)
+        {
+            result[slug] = resolved;
+        }
+
+        if (childDefsBySlug.Count > 0)
+        {
+            var resolvedChildren = await ResolveCategoryLevelAsync(context, childDefsBySlug.Values.ToList(), resolvedParents, cancellationToken);
+            foreach (var (slug, resolved) in resolvedChildren)
+            {
+                result[slug] = resolved;
+            }
+        }
+
+        return result;
+    }
+
+    private async Task<Dictionary<string, ResolvedCategory>> ResolveCategoryLevelAsync(
+        TechScannerContext context,
+        IReadOnlyCollection<CanonicalCategoryDefinition> definitions,
+        Dictionary<string, ResolvedCategory>? parentLookup,
+        CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<string, ResolvedCategory>(StringComparer.OrdinalIgnoreCase);
+        if (definitions.Count == 0)
+        {
+            return result;
+        }
+
+        var defsBySlug = new Dictionary<string, CanonicalCategoryDefinition>(StringComparer.OrdinalIgnoreCase);
+        foreach (var def in definitions)
+        {
+            defsBySlug.TryAdd(def.Slug, def);
+        }
+
+        var missingSlugs = new List<string>();
+        foreach (var slug in defsBySlug.Keys)
+        {
+            if (_categoryCache.TryGetValue(slug, out var cached))
+            {
+                result[slug] = cached;
             }
             else
             {
@@ -861,27 +1222,60 @@ public partial class ProductIngestionService : IProductIngestionService
         }
 
         var existingCategories = await context.Categories
-            .AsNoTracking()
             .Where(c => missingSlugs.Contains(c.Slug))
             .ToListAsync(cancellationToken);
 
+        var updatedParentLinks = false;
+        var now = DateTime.UtcNow;
+
         foreach (var category in existingCategories)
         {
-            _categoryIdCache[category.Slug] = category.Id;
-            result[category.Slug] = category.Id;
+            if (!category.ParentCategoryId.HasValue
+                && defsBySlug.TryGetValue(category.Slug, out var def)
+                && def.Parent != null
+                && parentLookup != null
+                && parentLookup.TryGetValue(def.Parent.Slug, out var parent))
+            {
+                category.ParentCategoryId = parent.Id;
+                category.UpdatedAt = now;
+                updatedParentLinks = true;
+            }
+
+            var resolved = new ResolvedCategory(category.Id, category.ParentCategoryId);
+            _categoryCache[category.Slug] = resolved;
+            _categoryParentByIdCache[category.Id] = category.ParentCategoryId;
+            result[category.Slug] = resolved;
         }
 
-        var now = DateTime.UtcNow;
-        var toCreate = missingSlugs
-            .Where(slug => !result.ContainsKey(slug))
-            .Select(slug => new Category
+        if (updatedParentLinks)
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        var toCreate = new List<Category>();
+        foreach (var slug in missingSlugs)
+        {
+            if (result.ContainsKey(slug))
             {
-                Name = namesBySlug[slug],
-                Slug = slug,
+                continue;
+            }
+
+            var def = defsBySlug[slug];
+            int? parentId = null;
+            if (def.Parent != null && parentLookup != null && parentLookup.TryGetValue(def.Parent.Slug, out var parent))
+            {
+                parentId = parent.Id;
+            }
+
+            toCreate.Add(new Category
+            {
+                Name = def.Name,
+                Slug = def.Slug,
+                ParentCategoryId = parentId,
                 CreatedAt = now,
                 UpdatedAt = now
-            })
-            .ToList();
+            });
+        }
 
         if (toCreate.Count > 0)
         {
@@ -891,8 +1285,10 @@ public partial class ProductIngestionService : IProductIngestionService
                 await context.SaveChangesAsync(cancellationToken);
                 foreach (var category in toCreate)
                 {
-                    _categoryIdCache[category.Slug] = category.Id;
-                    result[category.Slug] = category.Id;
+                    var resolved = new ResolvedCategory(category.Id, category.ParentCategoryId);
+                    _categoryCache[category.Slug] = resolved;
+                    _categoryParentByIdCache[category.Id] = category.ParentCategoryId;
+                    result[category.Slug] = resolved;
                 }
             }
             catch (DbUpdateException)
@@ -904,7 +1300,7 @@ public partial class ProductIngestionService : IProductIngestionService
 
                 foreach (var category in toCreate)
                 {
-                    result[category.Slug] = await GetOrCreateCategoryIdAsync(context, category.Name, cancellationToken);
+                    result[category.Slug] = await GetOrCreateCategoryAsync(context, defsBySlug[category.Slug], cancellationToken);
                 }
             }
         }
@@ -918,7 +1314,7 @@ public partial class ProductIngestionService : IProductIngestionService
         CancellationToken cancellationToken)
     {
         var cleanName = manufacturer.Trim();
-        var slug = GenerateSlug(cleanName, "brand");
+        var slug = SlugHelper.GenerateSlug(cleanName, "brand");
 
         if (_brandIdCache.TryGetValue(slug, out var cachedId))
         {
@@ -951,27 +1347,32 @@ public partial class ProductIngestionService : IProductIngestionService
         return brand.Id;
     }
 
-    private async Task<int> GetOrCreateCategoryIdAsync(
+    private async Task<ResolvedCategory> GetOrCreateCategoryAsync(
         TechScannerContext context,
-        string rawCategory,
+        CanonicalCategoryDefinition definition,
         CancellationToken cancellationToken)
     {
-        var cleanName = CleanProductTitle(rawCategory);
-        var slug = GenerateSlug(cleanName, "category");
-
-        if (_categoryIdCache.TryGetValue(slug, out var cachedId))
+        if (_categoryCache.TryGetValue(definition.Slug, out var cached))
         {
-            return cachedId;
+            return cached;
         }
 
-        var category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == slug, cancellationToken);
+        int? parentId = null;
+        if (definition.Parent != null)
+        {
+            var parent = await GetOrCreateCategoryAsync(context, definition.Parent, cancellationToken);
+            parentId = parent.Id;
+        }
+
+        var category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == definition.Slug, cancellationToken);
         if (category == null)
         {
             var now = DateTime.UtcNow;
             category = new Category
             {
-                Name = cleanName,
-                Slug = slug,
+                Name = definition.Name,
+                Slug = definition.Slug,
+                ParentCategoryId = parentId,
                 CreatedAt = now,
                 UpdatedAt = now
             };
@@ -983,30 +1384,46 @@ public partial class ProductIngestionService : IProductIngestionService
             catch (DbUpdateException)
             {
                 context.Entry(category).State = EntityState.Detached;
-                category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == slug, cancellationToken)
-                    ?? throw new InvalidOperationException($"Failed to resolve category '{cleanName}'.");
+                category = await context.Categories.FirstOrDefaultAsync(c => c.Slug == definition.Slug, cancellationToken)
+                    ?? throw new InvalidOperationException($"Failed to resolve category '{definition.Name}'.");
             }
         }
+        else if (!category.ParentCategoryId.HasValue && parentId.HasValue)
+        {
+            category.ParentCategoryId = parentId;
+            category.UpdatedAt = DateTime.UtcNow;
+            await context.SaveChangesAsync(cancellationToken);
+        }
 
-        _categoryIdCache[slug] = category.Id;
-        return category.Id;
+        var resolved = new ResolvedCategory(category.Id, category.ParentCategoryId);
+        _categoryCache[definition.Slug] = resolved;
+        _categoryParentByIdCache[category.Id] = category.ParentCategoryId;
+        return resolved;
     }
 
     public static string NormalizeSku(string? rawSku)
     {
-        if (string.IsNullOrWhiteSpace(rawSku)) return string.Empty;
+        if (string.IsNullOrWhiteSpace(rawSku))
+        {
+            return string.Empty;
+        }
 
-        // Remove brackets, dashes, underscores, spaces for consistent comparison
-        var cleaned = rawSku.Trim('[', ']', ' ', '\t', '\r', '\n');
-        // Strip common store prefixes or suffixes
-        cleaned = Regex.Replace(cleaned, @"\s+", "");
-        return cleaned.ToUpperInvariant();
+        return NonAlphanumericRegex().Replace(rawSku.Trim().ToUpperInvariant(), string.Empty);
     }
 
-    private static string CleanProductTitle(string title)
+    internal static string? NormalizeEan(string? rawEan)
     {
-        return Regex.Replace(title, @"\s+", " ").Trim();
+        if (string.IsNullOrWhiteSpace(rawEan))
+        {
+            return null;
+        }
+
+        var digits = NonDigitRegex().Replace(rawEan.Trim(), string.Empty);
+        return digits.Length is >= 8 and <= 14 ? digits : null;
     }
+
+    private static string CleanProductTitle(string title) =>
+        WhitespaceRegex().Replace(title, " ").Trim();
 
     private static decimal CalculateDiscount(decimal regularPrice, decimal finalPrice)
     {
@@ -1017,11 +1434,12 @@ public partial class ProductIngestionService : IProductIngestionService
         return 0;
     }
 
-    private static string GenerateSlug(string text, string fallbackPrefix = "item")
-    {
-        var str = text.ToLowerInvariant();
-        str = Regex.Replace(str, @"[^a-z0-9\s-]", "");
-        str = Regex.Replace(str, @"\s+", "-").Trim('-');
-        return string.IsNullOrWhiteSpace(str) ? $"{fallbackPrefix}-" + Guid.NewGuid().ToString("N")[..6] : str;
-    }
+    [GeneratedRegex(@"[^A-Z0-9]+", RegexOptions.CultureInvariant)]
+    private static partial Regex NonAlphanumericRegex();
+
+    [GeneratedRegex(@"\D+", RegexOptions.CultureInvariant)]
+    private static partial Regex NonDigitRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRegex();
 }
