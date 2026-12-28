@@ -417,7 +417,7 @@ public class ProductComparisonAndIngestionTests
         // Act
         var filterOptions = await catalogService.GetFilterOptionsAsync();
         var lenovoBrand = filterOptions.Brands.First(b => b.Name == "Lenovo");
-        var laptopsCategory = filterOptions.Categories.First(c => c.Name == "Laptops");
+        var laptopsCategory = filterOptions.Categories.First(c => c.Name == "Ordinateurs portables");
 
         var byBrand = await catalogService.GetProductsAsync(new ProductFilterRequest { BrandId = lenovoBrand.Id });
         var byCategoryId = await catalogService.GetProductsAsync(new ProductFilterRequest { CategoryId = laptopsCategory.Id });
@@ -598,10 +598,10 @@ public class ProductComparisonAndIngestionTests
         });
 
         await using var context = factory.CreateDbContext();
-        var zeroProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "ZERO-SKU-1");
-        var oosProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "OOS-SKU-1");
-        var trapProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "TRAP-SKU-1");
-        var validProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "VALID-SKU-1");
+        var zeroProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "ZEROSKU1");
+        var oosProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "OOSSKU1");
+        var trapProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "TRAPSKU1");
+        var validProduct = await context.Products.FirstAsync(p => p.NormalizedSku == "VALIDSKU1");
 
         var catalogService = new ProductCatalogService(context);
 
@@ -625,7 +625,7 @@ public class ProductComparisonAndIngestionTests
 
         // Assert - Catalog list
         var listed = Assert.Single(allProducts.Items);
-        Assert.Equal("VALID-SKU-1", listed.NormalizedSku);
+        Assert.Equal("VALIDSKU1", listed.NormalizedSku);
         Assert.Equal(1, listed.OffersCount);
         var listedOffer = Assert.Single(listed.Offers);
         Assert.Equal("MYTEK", listedOffer.RetailerCode);
@@ -639,7 +639,7 @@ public class ProductComparisonAndIngestionTests
 
         // Assert - Price drops
         var drop = Assert.Single(priceDrops);
-        Assert.Equal("VALID-SKU-1", drop.NormalizedSku);
+        Assert.Equal("VALIDSKU1", drop.NormalizedSku);
         Assert.Single(drop.Offers);
 
         // Assert - Filter options
@@ -648,7 +648,7 @@ public class ProductComparisonAndIngestionTests
         Assert.Equal(1, brand.ProductCount);
 
         var category = Assert.Single(filterOptions.Categories);
-        Assert.Equal("Laptops", category.Name);
+        Assert.Equal("Ordinateurs portables", category.Name);
         Assert.Equal(1, category.ProductCount);
 
         Assert.Equal(1500m, filterOptions.MinPrice);
@@ -921,7 +921,7 @@ public class ProductComparisonAndIngestionTests
         Assert.Equal(2, secondCount);
         Assert.Equal(2, products.Count);
 
-        var laptop = products.Single(p => p.NormalizedSku == "BATCH-SKU-1");
+        var laptop = products.Single(p => p.NormalizedSku == "BATCHSKU1");
         Assert.Equal(2, laptop.OffersCount);
         Assert.Equal(2, laptop.Listings.Count);
         Assert.Equal(2600m, laptop.MinPrice);
@@ -929,7 +929,7 @@ public class ProductComparisonAndIngestionTests
         Assert.Equal("MYTEK", laptop.CheapestRetailer!.Code);
         Assert.Equal(2600m, laptop.HistoricalLowPrice);
 
-        var mouse = products.Single(p => p.NormalizedSku == "BATCH-SKU-2");
+        var mouse = products.Single(p => p.NormalizedSku == "BATCHSKU2");
         Assert.Equal(1, mouse.OffersCount);
         Assert.Equal(320m, mouse.MinPrice);
 

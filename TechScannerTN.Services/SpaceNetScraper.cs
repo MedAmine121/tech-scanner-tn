@@ -51,14 +51,31 @@ public sealed class SpacenetScraperService : IWebScraper
                 categoryTree.CrawlCategories.Count);
 
             var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var failedCategories = 0;
 
             await Parallel.ForEachAsync(
                 categoryTree.CrawlCategories,
                 new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
                 async (category, ct) =>
                 {
-                    await ScrapeCategoryAsync(category, processedReferences, count => Interlocked.Add(ref totalIngested, count), ct);
+                    await ScrapeCategoryAsync(
+                        category,
+                        processedReferences,
+                        count => Interlocked.Add(ref totalIngested, count),
+                        () => Interlocked.Increment(ref failedCategories),
+                        ct);
                 });
+
+            if (failedCategories == 0)
+            {
+                await _ingestionService.DeactivateStaleListingsAsync("SPACENET", session.StartedAt, totalIngested, cancellationToken);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Skipping Spacenet stale listing deactivation because {FailedCategories} categories failed to fetch.",
+                    failedCategories);
+            }
 
             _logger.LogInformation("Spacenet scraping completed. Ingested {ProductCount} unique products.", totalIngested);
             await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, null, cancellationToken);
@@ -245,6 +262,7 @@ public sealed class SpacenetScraperService : IWebScraper
         CategoryDto category,
         ConcurrentDictionary<string, byte> processedReferences,
         Action<int> onProductsIngested,
+        Action onCategoryFailed,
         CancellationToken cancellationToken)
     {
         var client = _httpClientFactory.CreateClient(ClientName);
@@ -263,6 +281,7 @@ public sealed class SpacenetScraperService : IWebScraper
                         "Failed to fetch Spacenet category page {PageUrl}. Status code: {StatusCode}",
                         pageUrl,
                         response.StatusCode);
+                    onCategoryFailed();
                     return;
                 }
 
@@ -275,6 +294,7 @@ public sealed class SpacenetScraperService : IWebScraper
             catch (Exception exception)
             {
                 _logger.LogWarning(exception, "Failed to fetch Spacenet category page {PageUrl}", pageUrl);
+                onCategoryFailed();
                 return;
             }
 
@@ -343,19 +363,29 @@ public sealed class SpacenetScraperService : IWebScraper
         var descriptionNode = card.SelectSingleNode(".//div[contains(@class,'decriptions-short')]");
         var description = CleanText(descriptionNode?.InnerText);
 
+        var isSyntheticSku = false;
         if (string.IsNullOrWhiteSpace(reference))
         {
             reference = productId;
+            isSyntheticSku = true;
         }
 
         if (string.IsNullOrWhiteSpace(reference) || string.IsNullOrWhiteSpace(title))
             return null;
+
+        var ean = CleanText(card.GetAttributeValue("data-ean", string.Empty));
+        if (string.IsNullOrWhiteSpace(ean))
+        {
+            ean = CleanText(card.SelectSingleNode(".//*[@itemprop='gtin13' or @itemprop='gtin']")?.GetAttributeValue("content", string.Empty));
+        }
 
         return new ScrapedProductItem
         {
             RetailerCode = "SPACENET",
             RetailerProductId = CleanText(productId),
             RetailerSku = CleanText(reference),
+            IsSyntheticSku = isSyntheticSku,
+            Ean = string.IsNullOrWhiteSpace(ean) ? null : ean,
             Title = CleanText(title),
             ProductUrl = ToAbsoluteUrl(productUrl),
             ImageUrl = ToAbsoluteUrl(imageUrl),
