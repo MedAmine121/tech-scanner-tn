@@ -177,18 +177,21 @@ public partial class ProductIngestionService : IProductIngestionService
         return listing;
     }
 
-    public async Task<int> IngestBatchAsync(IEnumerable<ScrapedProductItem> items, CancellationToken cancellationToken = default)
+    public async Task<int> IngestBatchAsync(IEnumerable<ScrapedProductItem> items, CancellationToken cancellationToken = default) =>
+        (await IngestBatchWithMetricsAsync(items, cancellationToken)).IngestedCount;
+
+    public async Task<IngestionResult> IngestBatchWithMetricsAsync(IEnumerable<ScrapedProductItem> items, CancellationToken cancellationToken = default)
     {
         var deduplicated = DeduplicateBatch(items);
         if (deduplicated.Count == 0)
         {
-            return 0;
+            return IngestionResult.Empty;
         }
 
         var groups = deduplicated
             .GroupBy(i => i.RetailerCode.ToUpperInvariant(), StringComparer.OrdinalIgnoreCase);
 
-        var totalIngested = 0;
+        var totalResult = IngestionResult.Empty;
         var anyCatalogChange = false;
 
         foreach (var group in groups)
@@ -201,8 +204,8 @@ public partial class ProductIngestionService : IProductIngestionService
             var groupItems = group.ToList();
             try
             {
-                var (ingestedCount, groupChanged) = await IngestRetailerBatchAsync(group.Key, groupItems, cancellationToken);
-                totalIngested += ingestedCount;
+                var (groupResult, groupChanged) = await IngestRetailerBatchAsync(group.Key, groupItems, cancellationToken);
+                totalResult += groupResult;
                 anyCatalogChange |= groupChanged;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -227,7 +230,7 @@ public partial class ProductIngestionService : IProductIngestionService
                     try
                     {
                         await IngestProductAsync(item, cancellationToken);
-                        totalIngested++;
+                        totalResult += new IngestionResult(1, 0, 1, 0);
                         anyCatalogChange = true;
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -247,10 +250,10 @@ public partial class ProductIngestionService : IProductIngestionService
             await _cacheService.InvalidateScopeAsync("catalog", cancellationToken);
         }
 
-        return totalIngested;
+        return totalResult;
     }
 
-    private async Task<(int IngestedCount, bool AnyCatalogChange)> IngestRetailerBatchAsync(
+    private async Task<(IngestionResult Result, bool AnyCatalogChange)> IngestRetailerBatchAsync(
         string retailerCode,
         List<ScrapedProductItem> groupItems,
         CancellationToken cancellationToken)
@@ -375,6 +378,9 @@ public partial class ProductIngestionService : IProductIngestionService
 
         // 3. Apply all upserts, canonical product links, and price history entries in memory
         var anyCatalogChange = false;
+        var newCount = 0;
+        var updatedCount = 0;
+        var priceChangedCount = 0;
         var productsNeedingAggregateRecalc = new HashSet<Product>();
 
         foreach (var item in groupItems)
@@ -471,6 +477,19 @@ public partial class ProductIngestionService : IProductIngestionService
                 });
             }
 
+            if (isNewListing)
+            {
+                newCount++;
+            }
+            else if (hasPriceChanged)
+            {
+                updatedCount++;
+                if (effectiveFinalPrice > 0m)
+                {
+                    priceChangedCount++;
+                }
+            }
+
             if (isNewListing || hasPriceChanged)
             {
                 anyCatalogChange = true;
@@ -487,7 +506,7 @@ public partial class ProductIngestionService : IProductIngestionService
             await RecalculateProductAggregatesBatchAsync(context, productsNeedingAggregateRecalc, now, cancellationToken);
         }
 
-        return (groupItems.Count, anyCatalogChange);
+        return (new IngestionResult(groupItems.Count, newCount, updatedCount, priceChangedCount), anyCatalogChange);
     }
 
     public async Task StoreRetailerCategoriesAsync(

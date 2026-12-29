@@ -1,127 +1,46 @@
-using HtmlAgilityPack;
 using Hi_Trade.Models.DTOs;
+using HtmlAgilityPack;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Net.Http;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Hi_Trade.Services;
 
-public sealed class SpacenetScraperService : IWebScraper
+public sealed class SpacenetScraperService : BaseCatalogScraper
 {
     private const string ClientName = "Spacenet";
-    private const int MaxDegreeOfParallelism = 3;
     private static readonly Uri SpacenetBaseUri = new("https://spacenet.tn/");
 
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ILogger<SpacenetScraperService> _logger;
-    private readonly IProductIngestionService _ingestionService;
-
-    public string ProviderName { get; } = "SpaceNet";
+    public override string ProviderName => "SpaceNet";
+    protected override string RetailerCode => "SPACENET";
+    protected override string HttpClientName => ClientName;
+    protected override Uri BaseUri => SpacenetBaseUri;
+    protected override string MenuUrl => "https://spacenet.tn/";
 
     public SpacenetScraperService(
         IHttpClientFactory httpClientFactory,
         ILogger<SpacenetScraperService> logger,
-        IProductIngestionService ingestionService)
+        IProductIngestionService ingestionService,
+        IOptions<ScraperOptions>? options = null)
+        : base(httpClientFactory, logger, ingestionService, options)
     {
-        _httpClientFactory = httpClientFactory;
-        _logger = logger;
-        _ingestionService = ingestionService;
     }
 
-    public async Task<int> ScrapeAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await _ingestionService.StartScrapeSessionAsync("SPACENET", cancellationToken);
-        var totalIngested = 0;
+    protected override CategoryParseResult ParseCategoryTreeCore(string html) => ParseCategoryTree(html);
 
-        try
-        {
-            var categoryTree = await GetCategoryTreeAsync(cancellationToken);
-            await _ingestionService.StoreRetailerCategoriesAsync("SPACENET", categoryTree.AllCategories, cancellationToken);
+    protected override IEnumerable<HtmlNode> SelectProductCards(HtmlDocument document) =>
+        document.DocumentNode.SelectNodes(
+            "//div[contains(@class,'field-product-item') and contains(@class,'product-miniature')]")
+        ?? Enumerable.Empty<HtmlNode>();
 
-            _logger.LogInformation(
-                "Spacenet discovered {TotalCategories} categories; crawling {LeafCategories} leaf catalog categories.",
-                categoryTree.AllCategories.Count,
-                categoryTree.CrawlCategories.Count);
+    protected override ScrapedProductItem? ParseProduct(HtmlNode card, CategoryDto category) =>
+        ParseProductCard(card, category);
 
-            var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
-            var failedCategories = 0;
-
-            await Parallel.ForEachAsync(
-                categoryTree.CrawlCategories,
-                new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
-                async (category, ct) =>
-                {
-                    await ScrapeCategoryAsync(
-                        category,
-                        processedReferences,
-                        count => Interlocked.Add(ref totalIngested, count),
-                        () => Interlocked.Increment(ref failedCategories),
-                        ct);
-                });
-
-            if (failedCategories == 0)
-            {
-                await _ingestionService.DeactivateStaleListingsAsync("SPACENET", session.StartedAt, totalIngested, cancellationToken);
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "Skipping Spacenet stale listing deactivation because {FailedCategories} categories failed to fetch.",
-                    failedCategories);
-            }
-
-            _logger.LogInformation("Spacenet scraping completed. Ingested {ProductCount} unique products.", totalIngested);
-            await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, null, cancellationToken);
-            return totalIngested;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(exception, "Error scraping Spacenet categories and products.");
-            await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, exception.Message, cancellationToken);
-            return totalIngested;
-        }
-    }
-
-    public async Task<IEnumerable<CategoryDto>> GetCategoriesAsync(
-        CancellationToken cancellationToken = default)
-    {
-        return (await GetCategoryTreeAsync(cancellationToken)).AllCategories;
-    }
-
-    private async Task<CategoryParseResult> GetCategoryTreeAsync(
-        CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var client = _httpClientFactory.CreateClient(ClientName);
-            using var response = await client.GetAsync("https://spacenet.tn/", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ParseCategoryTree(html);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (HttpRequestException exception)
-        {
-            _logger.LogError(exception, "Could not retrieve the Spacenet menu.");
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(exception, "Could not parse the Spacenet menu.");
-            throw new InvalidOperationException("The Spacenet menu could not be parsed.", exception);
-        }
-    }
+    protected override string? GetNextPageUrl(HtmlDocument document) =>
+        ParseNextPageUrl(document);
 
     internal static IReadOnlyList<CategoryDto> ParseCategories(string html) =>
         ParseCategoryTree(html).AllCategories;
@@ -134,7 +53,9 @@ public sealed class SpacenetScraperService : IWebScraper
         var parsed = new List<ParsedCategory>();
         var menuNode = document.DocumentNode.SelectSingleNode("//div[@id='sp-vermegamenu' or contains(@class,'sp-vermegamenu')]");
         if (menuNode == null)
+        {
             return new CategoryParseResult([], []);
+        }
 
         var topLevelItems = menuNode.SelectNodes(".//li[contains(@class,'item-1')]")
             ?? Enumerable.Empty<HtmlNode>();
@@ -143,7 +64,9 @@ public sealed class SpacenetScraperService : IWebScraper
         {
             var parentLink = topItem.SelectSingleNode("./a") ?? topItem.SelectSingleNode(".//a");
             if (parentLink == null)
+            {
                 continue;
+            }
 
             var parentCategory = ExtractTitle(parentLink);
             var parentUrl = parentLink.GetAttributeValue("href", string.Empty);
@@ -160,7 +83,9 @@ public sealed class SpacenetScraperService : IWebScraper
             {
                 var subLink = subItem.SelectSingleNode("./a") ?? subItem.SelectSingleNode(".//a");
                 if (subLink == null)
+                {
                     continue;
+                }
 
                 var subTitle = ExtractTitle(subLink);
                 var subUrl = subLink.GetAttributeValue("href", string.Empty);
@@ -225,6 +150,125 @@ public sealed class SpacenetScraperService : IWebScraper
         return new CategoryParseResult(allCategories, crawlCategories);
     }
 
+    internal static ScrapedProductItem? ParseProductCard(HtmlNode card, CategoryDto category)
+    {
+        var productId = card.GetAttributeValue("data-id-product", string.Empty);
+        var referenceNode = card.SelectSingleNode(".//div[contains(@class,'product-reference')]//span");
+        var reference = referenceNode?.InnerText?.Trim() ?? string.Empty;
+
+        var titleNode = card.SelectSingleNode(".//h2[contains(@class,'product_name')]//a");
+        var title = ScraperParsingHelpers.CleanText(titleNode?.InnerText);
+        var productUrl = titleNode?.GetAttributeValue("href", string.Empty) ?? string.Empty;
+
+        var imageNode = card.SelectSingleNode(".//a[contains(@class,'thumbnail')]//span[contains(@class,'cover_image')]//img")
+            ?? card.SelectSingleNode(".//a[contains(@class,'thumbnail')]//img");
+        var imageUrl = ScraperParsingHelpers.ExtractImageUrl(imageNode, SpacenetBaseUri);
+
+        var priceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'price')]");
+        var regularPriceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'regular-price')]");
+
+        var finalPrice = PriceParser.Parse(priceSpan?.InnerText);
+        var regularPrice = PriceParser.Parse(regularPriceSpan?.InnerText);
+        if (regularPrice <= 0 || regularPrice < finalPrice)
+        {
+            regularPrice = finalPrice;
+        }
+
+        var (isInStock, statusText) = ResolveStockStatus(card);
+
+        var manufacturerNode = card.SelectSingleNode(".//div[contains(@class,'product-manufacturer')]//img");
+        var rawManufacturer = manufacturerNode?.GetAttributeValue("alt", string.Empty) ?? string.Empty;
+        var manufacturer = ScraperParsingHelpers.NormalizeBrand(rawManufacturer, title);
+
+        var descriptionNode = card.SelectSingleNode(".//div[contains(@class,'decriptions-short')]");
+        var description = ScraperParsingHelpers.CleanText(descriptionNode?.InnerText);
+
+        var isSyntheticSku = false;
+        if (string.IsNullOrWhiteSpace(reference))
+        {
+            reference = productId;
+            isSyntheticSku = true;
+        }
+
+        if (string.IsNullOrWhiteSpace(reference) || string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var ean = ScraperParsingHelpers.ExtractEan(card);
+
+        return new ScrapedProductItem
+        {
+            RetailerCode = "SPACENET",
+            RetailerProductId = ScraperParsingHelpers.CleanText(productId),
+            RetailerSku = ScraperParsingHelpers.CleanText(reference),
+            IsSyntheticSku = isSyntheticSku,
+            Ean = ean,
+            Title = title,
+            ProductUrl = ScraperParsingHelpers.ToAbsoluteUrl(SpacenetBaseUri, productUrl),
+            ImageUrl = imageUrl,
+            RegularPrice = regularPrice,
+            FinalPrice = finalPrice,
+            IsInStock = isInStock,
+            StockStatusText = statusText,
+            Manufacturer = manufacturer,
+            Description = description,
+            RawCategory = category.Title,
+            CategoryUrl = category.Url
+        };
+    }
+
+    internal static string? ParseNextPageUrl(HtmlDocument document)
+    {
+        var nextLink = document.DocumentNode.SelectSingleNode(
+            "//nav[contains(@class,'pagination')]//ul[contains(@class,'page-list')]//li//a[contains(@class,'next')][@href]");
+        if (nextLink is null)
+        {
+            return null;
+        }
+
+        var href = nextLink.GetAttributeValue("href", string.Empty);
+        var classAttr = nextLink.GetAttributeValue("class", string.Empty);
+        return ScraperParsingHelpers.IsValidPaginationUrl(href, classAttr)
+            ? ScraperParsingHelpers.ToAbsoluteUrl(SpacenetBaseUri, href)
+            : null;
+    }
+
+    private static (bool IsInStock, string StatusText) ResolveStockStatus(HtmlNode card)
+    {
+        var stockLabel = card.SelectSingleNode(".//div[contains(@class,'product-quantities')]//label")
+            ?? card.SelectSingleNode(".//*[contains(@class,'product-availability')]");
+
+        var badgeNode = card.SelectSingleNode(
+            ".//*[contains(@class,'out-of-stock') or contains(@class,'rupture') or contains(@class,'unavailable') or contains(@class,'sold-out')]");
+
+        var stockText = ScraperParsingHelpers.FirstNonEmpty(stockLabel?.InnerText, badgeNode?.InnerText);
+        var cssClasses = string.Join(
+            ' ',
+            new[]
+            {
+                card.GetAttributeValue("class", string.Empty),
+                stockLabel?.GetAttributeValue("class", string.Empty),
+                badgeNode?.GetAttributeValue("class", string.Empty)
+            }.Where(s => !string.IsNullOrWhiteSpace(s)));
+
+        if (badgeNode is not null)
+        {
+            return ScraperParsingHelpers.ClassifyStockStatus(stockText, cssClasses, defaultInStock: false);
+        }
+
+        var addToCartButton = card.SelectSingleNode(
+            ".//button[contains(@class,'add-to-cart') or @data-button-action='add-to-cart']");
+        if (addToCartButton is not null
+            && (addToCartButton.Attributes["disabled"] is not null
+                || ScraperParsingHelpers.HasClass(addToCartButton, "disabled")))
+        {
+            return (false, string.IsNullOrWhiteSpace(stockText) ? "Hors stock" : ScraperParsingHelpers.CleanText(stockText));
+        }
+
+        return ScraperParsingHelpers.ClassifyStockStatus(stockText, cssClasses, defaultInStock: true);
+    }
+
     private static CategoryDto? TryCreateCategory(
         string parentCategory,
         string title,
@@ -238,7 +282,7 @@ public sealed class SpacenetScraperService : IWebScraper
         return new CategoryDto(
             parentCategory,
             title,
-            ToAbsoluteUrl(url));
+            ScraperParsingHelpers.ToAbsoluteUrl(SpacenetBaseUri, url));
     }
 
     private static string ExtractTitle(HtmlNode linkNode)
@@ -246,172 +290,15 @@ public sealed class SpacenetScraperService : IWebScraper
         var titleAttr = linkNode.GetAttributeValue("title", string.Empty);
         if (!string.IsNullOrWhiteSpace(titleAttr))
         {
-            return CleanText(titleAttr);
+            return ScraperParsingHelpers.CleanText(titleAttr);
         }
 
         var titleSpan = linkNode.SelectSingleNode(".//span[contains(@class,'sp_megamenu_title')]");
         if (titleSpan != null && !string.IsNullOrWhiteSpace(titleSpan.InnerText))
         {
-            return CleanText(titleSpan.InnerText);
+            return ScraperParsingHelpers.CleanText(titleSpan.InnerText);
         }
 
-        return CleanText(linkNode.InnerText);
+        return ScraperParsingHelpers.CleanText(linkNode.InnerText);
     }
-
-    private async Task ScrapeCategoryAsync(
-        CategoryDto category,
-        ConcurrentDictionary<string, byte> processedReferences,
-        Action<int> onProductsIngested,
-        Action onCategoryFailed,
-        CancellationToken cancellationToken)
-    {
-        var client = _httpClientFactory.CreateClient(ClientName);
-        var pageUrl = category.Url;
-        var visitedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        while (!string.IsNullOrWhiteSpace(pageUrl) && visitedPages.Add(pageUrl))
-        {
-            string? html;
-            try
-            {
-                using var response = await client.GetAsync(pageUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    _logger.LogError(
-                        "Failed to fetch Spacenet category page {PageUrl}. Status code: {StatusCode}",
-                        pageUrl,
-                        response.StatusCode);
-                    onCategoryFailed();
-                    return;
-                }
-
-                html = await response.Content.ReadAsStringAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Failed to fetch Spacenet category page {PageUrl}", pageUrl);
-                onCategoryFailed();
-                return;
-            }
-
-            var document = new HtmlDocument();
-            document.LoadHtml(html);
-
-            var productNodes = document.DocumentNode.SelectNodes(
-                "//div[contains(@class,'field-product-item') and contains(@class,'product-miniature')]")
-                ?? Enumerable.Empty<HtmlNode>();
-
-            var pageItems = new List<ScrapedProductItem>();
-            foreach (var card in productNodes)
-            {
-                var item = ParseProduct(card, category);
-                if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
-                {
-                    pageItems.Add(item);
-                }
-            }
-
-            if (pageItems.Count > 0)
-            {
-                var ingestedCount = await _ingestionService.IngestBatchAsync(pageItems, cancellationToken);
-                onProductsIngested(ingestedCount);
-            }
-
-            pageUrl = GetNextPageUrl(document);
-        }
-    }
-
-    private static ScrapedProductItem? ParseProduct(HtmlNode card, CategoryDto category)
-    {
-        var productId = card.GetAttributeValue("data-id-product", string.Empty);
-        var referenceNode = card.SelectSingleNode(".//div[contains(@class,'product-reference')]//span");
-        var reference = referenceNode?.InnerText?.Trim() ?? string.Empty;
-
-        var titleNode = card.SelectSingleNode(".//h2[contains(@class,'product_name')]//a");
-        var title = CleanText(titleNode?.InnerText);
-        var productUrl = titleNode?.GetAttributeValue("href", string.Empty) ?? string.Empty;
-
-        var imageNode = card.SelectSingleNode(".//a[contains(@class,'thumbnail')]//span[contains(@class,'cover_image')]//img");
-        var imageUrl = imageNode?.GetAttributeValue("src", string.Empty) ?? string.Empty;
-
-        var priceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'price')]");
-        var regularPriceSpan = card.SelectSingleNode(".//div[contains(@class,'product-price-and-shipping')]//span[contains(@class,'regular-price')]");
-
-        decimal price = PriceParser.Parse(priceSpan?.InnerText);
-        decimal regularPrice = PriceParser.Parse(regularPriceSpan?.InnerText);
-        decimal finalPrice = price;
-        if (regularPrice <= 0 || regularPrice < price)
-        {
-            regularPrice = price;
-        }
-
-        bool isInStock = true;
-        var stockLabel = card.SelectSingleNode(".//div[contains(@class,'product-quantities')]//label");
-        if (stockLabel != null)
-        {
-            string stockText = CleanText(stockLabel.InnerText);
-            isInStock = stockText.Contains("En stock", StringComparison.OrdinalIgnoreCase);
-        }
-
-        var manufacturerNode = card.SelectSingleNode(".//div[contains(@class,'product-manufacturer')]//img");
-        var manufacturer = manufacturerNode?.GetAttributeValue("alt", string.Empty) ?? string.Empty;
-
-        var descriptionNode = card.SelectSingleNode(".//div[contains(@class,'decriptions-short')]");
-        var description = CleanText(descriptionNode?.InnerText);
-
-        var isSyntheticSku = false;
-        if (string.IsNullOrWhiteSpace(reference))
-        {
-            reference = productId;
-            isSyntheticSku = true;
-        }
-
-        if (string.IsNullOrWhiteSpace(reference) || string.IsNullOrWhiteSpace(title))
-            return null;
-
-        var ean = CleanText(card.GetAttributeValue("data-ean", string.Empty));
-        if (string.IsNullOrWhiteSpace(ean))
-        {
-            ean = CleanText(card.SelectSingleNode(".//*[@itemprop='gtin13' or @itemprop='gtin']")?.GetAttributeValue("content", string.Empty));
-        }
-
-        return new ScrapedProductItem
-        {
-            RetailerCode = "SPACENET",
-            RetailerProductId = CleanText(productId),
-            RetailerSku = CleanText(reference),
-            IsSyntheticSku = isSyntheticSku,
-            Ean = string.IsNullOrWhiteSpace(ean) ? null : ean,
-            Title = CleanText(title),
-            ProductUrl = ToAbsoluteUrl(productUrl),
-            ImageUrl = ToAbsoluteUrl(imageUrl),
-            RegularPrice = regularPrice,
-            FinalPrice = finalPrice,
-            IsInStock = isInStock,
-            StockStatusText = isInStock ? "En stock" : "Hors stock",
-            Manufacturer = CleanText(manufacturer),
-            Description = CleanText(description),
-            RawCategory = category.Title,
-            CategoryUrl = category.Url
-        };
-    }
-
-    private static string? GetNextPageUrl(HtmlDocument document)
-    {
-        var nextLink = document.DocumentNode.SelectSingleNode(
-            "//nav[contains(@class,'pagination')]//ul[contains(@class,'page-list')]//li//a[contains(@class,'next')][@href]");
-        return nextLink?.GetAttributeValue("href", null);
-    }
-
-    private static string ToAbsoluteUrl(string? url) =>
-        string.IsNullOrWhiteSpace(url) ? string.Empty : new Uri(SpacenetBaseUri, url).AbsoluteUri;
-
-    private static string CleanText(string? value) =>
-        string.IsNullOrWhiteSpace(value)
-            ? string.Empty
-            : Regex.Replace(HtmlEntity.DeEntitize(value), @"\s+", " ").Trim();
 }

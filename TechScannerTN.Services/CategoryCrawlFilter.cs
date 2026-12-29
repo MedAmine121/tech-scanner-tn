@@ -8,7 +8,7 @@ namespace Hi_Trade.Services;
 
 internal sealed record ParsedCategory(CategoryDto Category, bool IsLeaf);
 
-internal sealed record CategoryParseResult(
+public sealed record CategoryParseResult(
     IReadOnlyList<CategoryDto> AllCategories,
     IReadOnlyList<CategoryDto> CrawlCategories);
 

@@ -1,123 +1,48 @@
-using HtmlAgilityPack;
 using Hi_Trade.Models.DTOs;
+using HtmlAgilityPack;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Net.Http;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Hi_Trade.Services;
 
-public sealed class TunisiaNetScraper : IWebScraper
+public sealed class TunisiaNetScraper : BaseCatalogScraper
 {
     private const string ClientName = "TunisiaNet";
-    private const int MaxDegreeOfParallelism = 3;
     private static readonly Uri TunisiaNetBaseUri = new("https://www.tunisianet.com.tn/");
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly ILogger<TunisiaNetScraper> _logger;
-    private readonly IProductIngestionService _ingestionService;
+
+    public override string ProviderName => "TunisiaNet";
+    protected override string RetailerCode => "TUNISIANET";
+    protected override string HttpClientName => ClientName;
+    protected override Uri BaseUri => TunisiaNetBaseUri;
+    protected override string MenuUrl => "/";
 
     public TunisiaNetScraper(
         IHttpClientFactory httpClientFactory,
         ILogger<TunisiaNetScraper> logger,
-        IProductIngestionService ingestionService)
+        IProductIngestionService ingestionService,
+        IOptions<ScraperOptions>? options = null)
+        : base(httpClientFactory, logger, ingestionService, options)
     {
-        _httpClientFactory = httpClientFactory;
-        _logger = logger;
-        _ingestionService = ingestionService;
     }
 
-    public string ProviderName => "TunisiaNet";
+    protected override CategoryParseResult ParseCategoryTreeCore(string html) => ParseCategoryTree(html);
 
-    public async Task<int> ScrapeAsync(CancellationToken cancellationToken = default)
-    {
-        var session = await _ingestionService.StartScrapeSessionAsync("TUNISIANET", cancellationToken);
-        var totalIngested = 0;
+    protected override IEnumerable<HtmlNode> SelectProductCards(HtmlDocument document) =>
+        document.DocumentNode.SelectNodes(
+            "//div[contains(concat(' ', normalize-space(@class), ' '), ' products ') and " +
+            "contains(concat(' ', normalize-space(@class), ' '), ' wb-product-list ')]" +
+            "//div[contains(concat(' ', normalize-space(@class), ' '), ' item-product ')]")
+        ?? Enumerable.Empty<HtmlNode>();
 
-        try
-        {
-            var categoryTree = await GetCategoryTreeAsync(cancellationToken);
-            await _ingestionService.StoreRetailerCategoriesAsync("TUNISIANET", categoryTree.AllCategories, cancellationToken);
+    protected override ScrapedProductItem? ParseProduct(HtmlNode card, CategoryDto category) =>
+        ParseProductCard(card, category);
 
-            _logger.LogInformation(
-                "TunisiaNet discovered {TotalCategories} categories; crawling {LeafCategories} leaf catalog categories.",
-                categoryTree.AllCategories.Count,
-                categoryTree.CrawlCategories.Count);
-
-            var processedReferences = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
-            var failedCategories = 0;
-
-            await Parallel.ForEachAsync(
-                categoryTree.CrawlCategories,
-                new ParallelOptions { MaxDegreeOfParallelism = MaxDegreeOfParallelism, CancellationToken = cancellationToken },
-                async (category, ct) =>
-                {
-                    await ScrapeCategoryAsync(
-                        category,
-                        processedReferences,
-                        count => Interlocked.Add(ref totalIngested, count),
-                        () => Interlocked.Increment(ref failedCategories),
-                        ct);
-                });
-
-            if (failedCategories == 0)
-            {
-                await _ingestionService.DeactivateStaleListingsAsync("TUNISIANET", session.StartedAt, totalIngested, cancellationToken);
-            }
-            else
-            {
-                _logger.LogWarning(
-                    "Skipping TunisiaNet stale listing deactivation because {FailedCategories} categories failed to fetch.",
-                    failedCategories);
-            }
-
-            _logger.LogInformation(
-                "TunisiaNet scraping completed. Stored {CategoryCount} categories and ingested {ProductCount} unique products.",
-                categoryTree.AllCategories.Count,
-                totalIngested);
-
-            await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, null, cancellationToken);
-            return totalIngested;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(exception, "Error scraping and storing TunisiaNet products.");
-            await _ingestionService.CompleteScrapeSessionAsync(session.Id, totalIngested, 0, 0, 0, exception.Message, cancellationToken);
-            return totalIngested;
-        }
-    }
-
-    public async Task<IEnumerable<CategoryDto>> GetCategoriesAsync(CancellationToken cancellationToken = default)
-    {
-        return (await GetCategoryTreeAsync(cancellationToken)).AllCategories;
-    }
-
-    private async Task<CategoryParseResult> GetCategoryTreeAsync(CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            var client = _httpClientFactory.CreateClient(ClientName);
-            using var response = await client.GetAsync("/", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-
-            var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ParseCategoryTree(html);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(exception, "Could not retrieve or parse the TunisiaNet menu.");
-            throw;
-        }
-    }
+    protected override string? GetNextPageUrl(HtmlDocument document) =>
+        ParseNextPageUrl(document);
 
     internal static IReadOnlyList<CategoryDto> ParseCategories(string html) =>
         ParseCategoryTree(html).AllCategories;
@@ -141,7 +66,7 @@ public sealed class TunisiaNetScraper : IWebScraper
 
         foreach (var item in topLevelItems)
         {
-            var menuLabel = CleanText(item.SelectSingleNode(
+            var menuLabel = ScraperParsingHelpers.CleanText(item.SelectSingleNode(
                 "./div[contains(concat(' ', normalize-space(@class), ' '), ' icon-drop-mobile ')]")?.InnerText);
             if (string.IsNullOrWhiteSpace(menuLabel))
             {
@@ -167,7 +92,7 @@ public sealed class TunisiaNetScraper : IWebScraper
                     var listItems = column.SelectNodes("./li") ?? Enumerable.Empty<HtmlNode>();
                     foreach (var li in listItems)
                     {
-                        if (HasClass(li, "item-header"))
+                        if (ScraperParsingHelpers.HasClass(li, "item-header"))
                         {
                             currentHeaderIndex = null;
                             currentHeaderUrl = null;
@@ -179,7 +104,10 @@ public sealed class TunisiaNetScraper : IWebScraper
                             }
 
                             visitedLinks.Add(link);
-                            var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                            var dto = TryCreateCategory(
+                                menuLabel,
+                                ScraperParsingHelpers.CleanText(link.InnerText),
+                                link.GetAttributeValue("href", string.Empty));
                             if (dto is not null)
                             {
                                 parsed.Add(new ParsedCategory(dto, IsLeaf: true));
@@ -188,13 +116,16 @@ public sealed class TunisiaNetScraper : IWebScraper
                                 foundChild = true;
                             }
                         }
-                        else if (HasClass(li, "item-line"))
+                        else if (ScraperParsingHelpers.HasClass(li, "item-line"))
                         {
                             var lineLinks = li.SelectNodes(".//a[@href]") ?? Enumerable.Empty<HtmlNode>();
                             foreach (var link in lineLinks)
                             {
                                 visitedLinks.Add(link);
-                                var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                                var dto = TryCreateCategory(
+                                    menuLabel,
+                                    ScraperParsingHelpers.CleanText(link.InnerText),
+                                    link.GetAttributeValue("href", string.Empty));
                                 if (dto is null)
                                 {
                                     continue;
@@ -220,7 +151,10 @@ public sealed class TunisiaNetScraper : IWebScraper
                             foreach (var link in otherLinks)
                             {
                                 visitedLinks.Add(link);
-                                var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                                var dto = TryCreateCategory(
+                                    menuLabel,
+                                    ScraperParsingHelpers.CleanText(link.InnerText),
+                                    link.GetAttributeValue("href", string.Empty));
                                 if (dto is not null)
                                 {
                                     parsed.Add(new ParsedCategory(dto, IsLeaf: true));
@@ -239,7 +173,10 @@ public sealed class TunisiaNetScraper : IWebScraper
                         continue;
                     }
 
-                    var dto = TryCreateCategory(menuLabel, CleanText(link.InnerText), link.GetAttributeValue("href", string.Empty));
+                    var dto = TryCreateCategory(
+                        menuLabel,
+                        ScraperParsingHelpers.CleanText(link.InnerText),
+                        link.GetAttributeValue("href", string.Empty));
                     if (dto is not null)
                     {
                         parsed.Add(new ParsedCategory(dto, IsLeaf: true));
@@ -270,142 +207,64 @@ public sealed class TunisiaNetScraper : IWebScraper
         return new CategoryParseResult(allCategories, crawlCategories);
     }
 
-    private static bool HasClass(HtmlNode node, string className)
-    {
-        var classAttr = node.GetAttributeValue("class", string.Empty);
-        if (string.IsNullOrWhiteSpace(classAttr))
-        {
-            return false;
-        }
-
-        foreach (var token in classAttr.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (token.Equals(className, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private async Task ScrapeCategoryAsync(
-        CategoryDto category,
-        ConcurrentDictionary<string, byte> processedReferences,
-        Action<int> onProductsIngested,
-        Action onCategoryFailed,
-        CancellationToken cancellationToken)
-    {
-        var client = _httpClientFactory.CreateClient(ClientName);
-        var pageUrl = category.Url;
-        var visitedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        while (!string.IsNullOrWhiteSpace(pageUrl) && visitedPages.Add(pageUrl))
-        {
-            string html;
-            try
-            {
-                using var response = await client.GetAsync(pageUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (!response.IsSuccessStatusCode)
-                {
-                    _logger.LogWarning(
-                        "Failed to fetch TunisiaNet category page {PageUrl}. Status code: {StatusCode}",
-                        pageUrl,
-                        response.StatusCode);
-                    onCategoryFailed();
-                    return;
-                }
-
-                html = await response.Content.ReadAsStringAsync(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Failed to fetch TunisiaNet category page {PageUrl}", pageUrl);
-                onCategoryFailed();
-                return;
-            }
-
-            var document = new HtmlDocument();
-            document.LoadHtml(html);
-
-            var productCards = document.DocumentNode.SelectNodes(
-                "//div[contains(concat(' ', normalize-space(@class), ' '), ' products ') and " +
-                "contains(concat(' ', normalize-space(@class), ' '), ' wb-product-list ')]" +
-                "//div[contains(concat(' ', normalize-space(@class), ' '), ' item-product ')]")
-                ?? Enumerable.Empty<HtmlNode>();
-
-            var pageItems = new List<ScrapedProductItem>();
-            foreach (var card in productCards)
-            {
-                var item = ParseProduct(card, category);
-                if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
-                {
-                    pageItems.Add(item);
-                }
-            }
-
-            if (pageItems.Count > 0)
-            {
-                var ingestedCount = await _ingestionService.IngestBatchAsync(pageItems, cancellationToken);
-                onProductsIngested(ingestedCount);
-            }
-
-            pageUrl = GetNextPageUrl(document);
-        }
-    }
-
-    private static ScrapedProductItem? ParseProduct(HtmlNode card, CategoryDto category)
+    internal static ScrapedProductItem? ParseProductCard(HtmlNode card, CategoryDto category)
     {
         var article = card.SelectSingleNode(".//article[contains(concat(' ', normalize-space(@class), ' '), ' product-miniature ')]");
         var productId = article?.GetAttributeValue("data-id-product", string.Empty) ?? string.Empty;
-        var reference = CleanText(card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' product-reference ')]")?.InnerText)
+        var reference = ScraperParsingHelpers.CleanText(
+            card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' product-reference ')]")?.InnerText)
             .Trim('[', ']');
         var titleLink = card.SelectSingleNode(
             ".//h2[contains(concat(' ', normalize-space(@class), ' '), ' product-title ')]//a[@href]");
         var image = card.SelectSingleNode(
-            ".//a[contains(concat(' ', normalize-space(@class), ' '), ' product-thumbnail ')]//img[contains(concat(' ', normalize-space(@class), ' '), ' thumbnail-img ')]");
+            ".//a[contains(concat(' ', normalize-space(@class), ' '), ' product-thumbnail ')]//img[contains(concat(' ', normalize-space(@class), ' '), ' thumbnail-img ')]")
+            ?? card.SelectSingleNode(".//a[contains(concat(' ', normalize-space(@class), ' '), ' product-thumbnail ')]//img");
 
         if (string.IsNullOrWhiteSpace(productId) || string.IsNullOrWhiteSpace(reference) || titleLink is null)
         {
             return null;
         }
 
+        var title = ScraperParsingHelpers.CleanText(titleLink.InnerText);
         var priceNode = card.SelectSingleNode(".//span[contains(concat(' ', normalize-space(@class), ' '), ' price ')]");
         var regularPriceNode = card.SelectSingleNode(".//span[contains(concat(' ', normalize-space(@class), ' '), ' regular-price ')]");
 
-        var description = CleanText(card.SelectSingleNode(
+        var description = ScraperParsingHelpers.CleanText(card.SelectSingleNode(
             ".//*[contains(concat(' ', normalize-space(@class), ' '), ' descrip ')]")?.InnerText);
-        var manufacturer = CleanText(card.SelectSingleNode(
+        var rawManufacturer = ScraperParsingHelpers.CleanText(card.SelectSingleNode(
             ".//*[contains(concat(' ', normalize-space(@class), ' '), ' manufacturer-logo ')]")?.GetAttributeValue("alt", string.Empty));
+        var manufacturer = ScraperParsingHelpers.NormalizeBrand(rawManufacturer, title);
 
         var finalPrice = PriceParser.Parse(priceNode?.InnerText);
         var regularPrice = regularPriceNode != null ? PriceParser.Parse(regularPriceNode.InnerText) : finalPrice;
-        if (regularPrice <= 0 || regularPrice < finalPrice) regularPrice = finalPrice;
-
-        var isInStock = card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' in-stock ')]") is not null;
-        var ean = CleanText(article?.GetAttributeValue("data-ean", string.Empty));
-        if (string.IsNullOrWhiteSpace(ean))
+        if (regularPrice <= 0 || regularPrice < finalPrice)
         {
-            ean = CleanText(card.SelectSingleNode(".//*[@itemprop='gtin13' or @itemprop='gtin']")?.GetAttributeValue("content", string.Empty));
+            regularPrice = finalPrice;
         }
+
+        var stockNode = card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' in-stock ')]")
+            ?? card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' out-of-stock ')]")
+            ?? card.SelectSingleNode(".//*[contains(concat(' ', normalize-space(@class), ' '), ' product-availability ')]");
+        var (isInStock, statusText) = ScraperParsingHelpers.ClassifyStockStatus(
+            stockNode?.InnerText,
+            stockNode?.GetAttributeValue("class", string.Empty),
+            defaultInStock: false);
+
+        var ean = ScraperParsingHelpers.ExtractEan(card, article);
 
         return new ScrapedProductItem
         {
             RetailerCode = "TUNISIANET",
             RetailerProductId = productId,
             RetailerSku = reference,
-            Ean = string.IsNullOrWhiteSpace(ean) ? null : ean,
-            Title = CleanText(titleLink.InnerText),
-            ProductUrl = ToAbsoluteUrl(titleLink.GetAttributeValue("href", string.Empty)),
-            ImageUrl = ToAbsoluteUrl(image?.GetAttributeValue("src", string.Empty)),
+            Ean = ean,
+            Title = title,
+            ProductUrl = ScraperParsingHelpers.ToAbsoluteUrl(TunisiaNetBaseUri, titleLink.GetAttributeValue("href", string.Empty)),
+            ImageUrl = ScraperParsingHelpers.ExtractImageUrl(image, TunisiaNetBaseUri),
             RegularPrice = regularPrice,
             FinalPrice = finalPrice,
             IsInStock = isInStock,
-            StockStatusText = isInStock ? "En stock" : "Hors stock",
+            StockStatusText = statusText,
             Manufacturer = manufacturer,
             Description = description,
             RawCategory = category.Title,
@@ -413,11 +272,20 @@ public sealed class TunisiaNetScraper : IWebScraper
         };
     }
 
-    private static string? GetNextPageUrl(HtmlDocument document)
+    internal static string? ParseNextPageUrl(HtmlDocument document)
     {
         var nextLink = document.DocumentNode.SelectSingleNode(
             "//*[contains(concat(' ', normalize-space(@class), ' '), ' pagination ')]//a[@rel='next' and @href]");
-        return nextLink is null ? null : ToAbsoluteUrl(nextLink.GetAttributeValue("href", string.Empty));
+        if (nextLink is null)
+        {
+            return null;
+        }
+
+        var href = nextLink.GetAttributeValue("href", string.Empty);
+        var classAttr = nextLink.GetAttributeValue("class", string.Empty);
+        return ScraperParsingHelpers.IsValidPaginationUrl(href, classAttr)
+            ? ScraperParsingHelpers.ToAbsoluteUrl(TunisiaNetBaseUri, href)
+            : null;
     }
 
     private static CategoryDto? TryCreateCategory(string parentCategory, string title, string? url)
@@ -427,12 +295,9 @@ public sealed class TunisiaNetScraper : IWebScraper
             return null;
         }
 
-        return new CategoryDto(parentCategory, title, new Uri(TunisiaNetBaseUri, url!).AbsoluteUri);
+        return new CategoryDto(
+            parentCategory,
+            title,
+            ScraperParsingHelpers.ToAbsoluteUrl(TunisiaNetBaseUri, url));
     }
-
-    private static string ToAbsoluteUrl(string? url) =>
-        string.IsNullOrWhiteSpace(url) ? string.Empty : new Uri(TunisiaNetBaseUri, url).AbsoluteUri;
-
-    private static string CleanText(string? value) => HtmlEntity.DeEntitize(value ?? string.Empty).Trim();
 }
-

@@ -7,6 +7,22 @@ using Hi_Trade.Models.DTOs;
 
 namespace Hi_Trade.Services;
 
+public sealed record IngestionResult(
+    int IngestedCount,
+    int NewCount,
+    int UpdatedCount,
+    int PriceChangedCount)
+{
+    public static readonly IngestionResult Empty = new(0, 0, 0, 0);
+
+    public static IngestionResult operator +(IngestionResult left, IngestionResult right) =>
+        new(
+            left.IngestedCount + right.IngestedCount,
+            left.NewCount + right.NewCount,
+            left.UpdatedCount + right.UpdatedCount,
+            left.PriceChangedCount + right.PriceChangedCount);
+}
+
 public interface IProductIngestionService
 {
     /// <summary>
@@ -20,6 +36,16 @@ public interface IProductIngestionService
     /// Ingests a collection of scraped items within a single database transaction/batch.
     /// </summary>
     Task<int> IngestBatchAsync(IEnumerable<ScrapedProductItem> items, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ingests a collection of scraped items and returns detailed counters for session telemetry.
+    /// </summary>
+    Task<IngestionResult> IngestBatchWithMetricsAsync(IEnumerable<ScrapedProductItem> items, CancellationToken cancellationToken = default)
+        => IngestBatchAsync(items, cancellationToken).ContinueWith(
+            task => new IngestionResult(task.Result, 0, 0, 0),
+            cancellationToken,
+            TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.OnlyOnRanToCompletion,
+            TaskScheduler.Default);
 
     /// <summary>
     /// Persists store categories for a given retailer without duplication.

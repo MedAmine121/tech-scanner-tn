@@ -453,9 +453,13 @@ public class ScraperDataQualityTests
         var ingestionMock = new Mock<IProductIngestionService>();
         ingestionMock.Setup(s => s.StartScrapeSessionAsync("SPACENET", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ScrapeSession { Id = 1, RetailerId = 3, StartedAt = DateTime.UtcNow });
-        ingestionMock.Setup(s => s.IngestBatchAsync(It.IsAny<IEnumerable<ScrapedProductItem>>(), It.IsAny<CancellationToken>()))
+        ingestionMock.Setup(s => s.IngestBatchWithMetricsAsync(It.IsAny<IEnumerable<ScrapedProductItem>>(), It.IsAny<CancellationToken>()))
             .Callback<IEnumerable<ScrapedProductItem>, CancellationToken>((items, _) => captured.AddRange(items))
-            .ReturnsAsync((IEnumerable<ScrapedProductItem> items, CancellationToken _) => items.Count());
+            .ReturnsAsync((IEnumerable<ScrapedProductItem> items, CancellationToken _) =>
+            {
+                var count = items.Count();
+                return new IngestionResult(count, count, 0, 0);
+            });
 
         var scraper = new SpacenetScraperService(httpFactory.Object, NullLogger<SpacenetScraperService>.Instance, ingestionMock.Object);
         await scraper.ScrapeAsync();
