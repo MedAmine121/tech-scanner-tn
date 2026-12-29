@@ -1,8 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -12,26 +14,32 @@ public class WebScraperHostedService : BackgroundService
 {
     private readonly ILogger<WebScraperHostedService> _logger;
     private readonly IServiceProvider _serviceProvider;
-    private readonly TimeSpan _scrapeInterval;
+    private readonly ScraperOptions _options;
 
     public WebScraperHostedService(
         ILogger<WebScraperHostedService> logger,
-        IServiceProvider serviceProvider)
+        IServiceProvider serviceProvider,
+        IOptions<ScraperOptions>? options = null)
     {
         _logger = logger;
         _serviceProvider = serviceProvider;
-        _scrapeInterval = TimeSpan.FromHours(6);
+        _options = options?.Value ?? new ScraperOptions();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _logger.LogInformation("WebScraperHostedService starting");
+        var scrapeInterval = _options.GetScrapeInterval();
+        _logger.LogInformation(
+            "WebScraperHostedService starting (runOnStartup={RunOnStartup}, interval={IntervalHours}h)",
+            _options.RunOnStartup,
+            scrapeInterval.TotalHours);
 
-        // Run scraper on startup
-        await PerformScrapeAsync(stoppingToken);
+        if (_options.RunOnStartup)
+        {
+            await PerformScrapeAsync(stoppingToken);
+        }
 
-        // Then schedule periodic runs using PeriodicTimer
-        using var timer = new PeriodicTimer(_scrapeInterval);
+        using var timer = new PeriodicTimer(scrapeInterval);
         try
         {
             while (!stoppingToken.IsCancellationRequested && await timer.WaitForNextTickAsync(stoppingToken))
@@ -45,43 +53,49 @@ public class WebScraperHostedService : BackgroundService
         }
     }
 
-    private async Task PerformScrapeAsync(CancellationToken cancellationToken)
+    internal async Task PerformScrapeAsync(CancellationToken cancellationToken)
     {
         _logger.LogInformation("Starting scheduled multi-site product scraping in parallel");
 
         try
         {
-            Type[] scraperTypes;
+            (Type Type, string ProviderName)[] scrapers;
             using (var initScope = _serviceProvider.CreateScope())
             {
-                scraperTypes = initScope.ServiceProvider
+                scrapers = initScope.ServiceProvider
                     .GetRequiredService<IEnumerable<IWebScraper>>()
-                    .Select(s => s.GetType())
-                    .Distinct()
+                    .DistinctBy(s => s.ProviderName, StringComparer.OrdinalIgnoreCase)
+                    .Select(s => (s.GetType(), s.ProviderName))
                     .ToArray();
             }
 
             var tasks = new List<Task>();
+            var staggerDelay = TimeSpan.FromSeconds(Math.Max(0, _options.StartupStaggerSeconds));
 
-            foreach (var scraperType in scraperTypes)
+            foreach (var (scraperType, providerName) in scrapers)
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
 
-                tasks.Add(RunScraperInScopeAsync(scraperType, cancellationToken));
-
-                // Brief stagger between launching parallel retailer scraper jobs
-                if (!cancellationToken.IsCancellationRequested)
+                if (!_options.IsRetailerEnabled(providerName))
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                    _logger.LogInformation("Skipping disabled scraper {ProviderName}.", providerName);
+                    continue;
+                }
+
+                tasks.Add(RunScraperInScopeAsync(scraperType, providerName, cancellationToken));
+
+                if (staggerDelay > TimeSpan.Zero && !cancellationToken.IsCancellationRequested)
+                {
+                    await Task.Delay(staggerDelay, cancellationToken);
                 }
             }
 
             await Task.WhenAll(tasks);
 
-            _logger.LogInformation("All scheduled retailer scrapes completed successfully");
+            _logger.LogInformation("All scheduled retailer scrapes completed.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -93,10 +107,13 @@ public class WebScraperHostedService : BackgroundService
         }
     }
 
-    private async Task RunScraperInScopeAsync(Type scraperType, CancellationToken cancellationToken)
+    private async Task RunScraperInScopeAsync(Type scraperType, string providerName, CancellationToken cancellationToken)
     {
         using var scope = _serviceProvider.CreateScope();
-        var scraper = (IWebScraper)ActivatorUtilities.CreateInstance(scope.ServiceProvider, scraperType);
+        var scraper = scope.ServiceProvider
+            .GetServices<IWebScraper>()
+            .FirstOrDefault(s => string.Equals(s.ProviderName, providerName, StringComparison.OrdinalIgnoreCase))
+            ?? (IWebScraper)ActivatorUtilities.CreateInstance(scope.ServiceProvider, scraperType);
         await ScrapeAsync(scraper, cancellationToken);
     }
 
