@@ -1,4 +1,5 @@
 using Hi_Trade.Models.DTOs;
+using Hi_Trade.Services.Interfaces;
 using HtmlAgilityPack;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,8 +25,9 @@ public sealed class MytekScraperService : BaseCatalogScraper, IMytekScraperServi
         IHttpClientFactory httpClientFactory,
         ILogger<MytekScraperService> logger,
         IProductIngestionService ingestionService,
-        IOptions<ScraperOptions>? options = null)
-        : base(httpClientFactory, logger, ingestionService, options)
+        IOptions<ScraperOptions>? options = null,
+        IScraperTaskMonitor? monitor = null)
+        : base(httpClientFactory, logger, ingestionService, options, monitor)
     {
     }
 

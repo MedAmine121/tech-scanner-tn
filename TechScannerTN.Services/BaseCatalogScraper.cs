@@ -1,4 +1,5 @@
 using Hi_Trade.Models.DTOs;
+using Hi_Trade.Services.Interfaces;
 using HtmlAgilityPack;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -22,6 +23,7 @@ public abstract class BaseCatalogScraper : IWebScraper
     private readonly ILogger _logger;
     private readonly IProductIngestionService _ingestionService;
     private readonly ScraperOptions _options;
+    private readonly IScraperTaskMonitor? _monitor;
     private readonly SemaphoreSlim _rateLimitGate = new(1, 1);
     private DateTimeOffset _nextRequestAllowedAt = DateTimeOffset.MinValue;
 
@@ -37,12 +39,14 @@ public abstract class BaseCatalogScraper : IWebScraper
         IHttpClientFactory httpClientFactory,
         ILogger logger,
         IProductIngestionService ingestionService,
-        IOptions<ScraperOptions>? options = null)
+        IOptions<ScraperOptions>? options = null,
+        IScraperTaskMonitor? monitor = null)
     {
         _httpClientFactory = httpClientFactory;
         _logger = logger;
         _ingestionService = ingestionService;
         _options = options?.Value ?? new ScraperOptions();
+        _monitor = monitor;
     }
 
     public async Task<int> ScrapeAsync(CancellationToken cancellationToken = default)
@@ -50,10 +54,16 @@ public abstract class BaseCatalogScraper : IWebScraper
         var session = await _ingestionService.StartScrapeSessionAsync(RetailerCode, cancellationToken);
         var metricsLock = new object();
         var totalMetrics = IngestionResult.Empty;
+        _monitor?.StartRun(RetailerCode, ProviderName, session.Id);
 
         try
         {
             var categoryTree = await GetCategoryTreeAsync(cancellationToken);
+            _monitor?.SetCategoriesDiscovered(
+                RetailerCode,
+                categoryTree.AllCategories.Count,
+                categoryTree.CrawlCategories.Count);
+
             if (categoryTree.AllCategories.Count == 0)
             {
                 _logger.LogError(
@@ -100,6 +110,12 @@ public abstract class BaseCatalogScraper : IWebScraper
                     {
                         totalMetrics += batchResult;
                     }
+                    _monitor?.AddIngestionMetrics(
+                        RetailerCode,
+                        batchResult.IngestedCount,
+                        batchResult.NewCount,
+                        batchResult.UpdatedCount,
+                        batchResult.PriceChangedCount);
                 },
                 pipelineCts);
 
@@ -136,6 +152,11 @@ public abstract class BaseCatalogScraper : IWebScraper
 
             if (failedCategories == 0)
             {
+                _monitor?.SetStatus(
+                    RetailerCode,
+                    ScraperTaskStatus.DeactivatingStale,
+                    "Checking for stale listings to deactivate...");
+
                 await _ingestionService.DeactivateStaleListingsAsync(
                     RetailerCode,
                     session.StartedAt,
@@ -180,6 +201,11 @@ public abstract class BaseCatalogScraper : IWebScraper
                 errorMessage,
                 cancellationToken);
 
+            _monitor?.CompleteRun(
+                RetailerCode,
+                failedCategories > 0 ? ScraperTaskStatus.CompletedWithErrors : ScraperTaskStatus.Completed,
+                errorMessage);
+
             return totalMetrics.IngestedCount;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -192,6 +218,8 @@ public abstract class BaseCatalogScraper : IWebScraper
                 totalMetrics.PriceChangedCount,
                 "Scrape cancelled.",
                 CancellationToken.None);
+
+            _monitor?.CompleteRun(RetailerCode, ScraperTaskStatus.Cancelled, "Scrape cancelled.");
             throw;
         }
         catch (Exception exception)
@@ -205,6 +233,8 @@ public abstract class BaseCatalogScraper : IWebScraper
                 totalMetrics.PriceChangedCount,
                 exception.Message,
                 cancellationToken);
+
+            _monitor?.CompleteRun(RetailerCode, ScraperTaskStatus.Failed, exception.Message);
             return totalMetrics.IngestedCount;
         }
     }
@@ -280,47 +310,68 @@ public abstract class BaseCatalogScraper : IWebScraper
     {
         var pageUrl = category.Url;
         var visitedPages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var categorySucceeded = true;
+        string? categoryError = null;
 
-        while (!string.IsNullOrWhiteSpace(pageUrl) && visitedPages.Add(pageUrl))
+        _monitor?.CategoryStarted(RetailerCode, category.Title);
+        try
         {
-            var html = await FetchHtmlWithRetryAsync(pageUrl, isMenuRequest: false, cancellationToken);
-            if (html is null)
+            while (!string.IsNullOrWhiteSpace(pageUrl) && visitedPages.Add(pageUrl))
             {
-                onCategoryFailed();
-                return;
-            }
-
-            var document = new HtmlDocument();
-            document.LoadHtml(html);
-
-            var productCards = SelectProductCards(document).ToList();
-            if (productCards.Count == 0 && html.Length >= MinHtmlLengthForSelectorWarning)
-            {
-                _logger.LogWarning(
-                    "{ProviderName} parsed 0 product cards on non-empty page {PageUrl} (category='{Category}', htmlLength={HtmlLength}). Possible HTML/CSS change.",
-                    ProviderName,
-                    pageUrl,
-                    category.Title,
-                    html.Length);
-                onEmptyPage();
-            }
-
-            var pageItems = new List<ScrapedProductItem>();
-            foreach (var card in productCards)
-            {
-                var item = ParseProduct(card, category);
-                if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
+                var html = await FetchHtmlWithRetryAsync(pageUrl, isMenuRequest: false, cancellationToken);
+                if (html is null)
                 {
-                    pageItems.Add(item);
+                    categorySucceeded = false;
+                    categoryError = $"Failed to fetch page {pageUrl} for '{category.Title}'.";
+                    onCategoryFailed();
+                    return;
                 }
-            }
 
-            if (pageItems.Count > 0)
-            {
-                await batchWriter.WriteAsync(pageItems, cancellationToken);
-            }
+                var document = new HtmlDocument();
+                document.LoadHtml(html);
 
-            pageUrl = GetNextPageUrl(document);
+                var productCards = SelectProductCards(document).ToList();
+                var isEmptyPage = productCards.Count == 0 && html.Length >= MinHtmlLengthForSelectorWarning;
+                if (isEmptyPage)
+                {
+                    _logger.LogWarning(
+                        "{ProviderName} parsed 0 product cards on non-empty page {PageUrl} (category='{Category}', htmlLength={HtmlLength}). Possible HTML/CSS change.",
+                        ProviderName,
+                        pageUrl,
+                        category.Title,
+                        html.Length);
+                    onEmptyPage();
+                }
+
+                var pageItems = new List<ScrapedProductItem>();
+                foreach (var card in productCards)
+                {
+                    var item = ParseProduct(card, category);
+                    if (item is not null && processedReferences.TryAdd(item.RetailerSku, 0))
+                    {
+                        pageItems.Add(item);
+                    }
+                }
+
+                _monitor?.PageFetched(RetailerCode, pageItems.Count, isEmptyPage);
+
+                if (pageItems.Count > 0)
+                {
+                    await batchWriter.WriteAsync(pageItems, cancellationToken);
+                }
+
+                pageUrl = GetNextPageUrl(document);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            categorySucceeded = false;
+            categoryError = ex.Message;
+            throw;
+        }
+        finally
+        {
+            _monitor?.CategoryCompleted(RetailerCode, category.Title, categorySucceeded, categoryError);
         }
     }
 

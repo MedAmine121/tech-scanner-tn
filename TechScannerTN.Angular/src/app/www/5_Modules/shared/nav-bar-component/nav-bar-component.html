@@ -28,6 +28,11 @@
       <a [routerLink]="['/']" fragment="features" class="nav-item">
         <span>[04] MODULES</span>
       </a>
+      @if (isAdmin()) {
+        <a [routerLink]="['/admin/scrapers']" routerLinkActive="active" class="nav-item">
+          <span>[05] ADMIN</span>
+        </a>
+      }
     </nav>
 
     <!-- Right Side / Auth Actions -->
@@ -76,6 +81,18 @@
                 </svg>
                 <span>DASHBOARD_&_TRACKERS</span>
               </a>
+              @if (isAdmin()) {
+                <a [routerLink]="['/admin/scrapers']" (click)="closeUserDropdown()" class="dropdown-item">
+                  <svg viewBox="0 0 20 20" fill="currentColor">
+                    <path
+                      fill-rule="evenodd"
+                      d="M3 3a1 1 0 000 2v10a2 2 0 002 2h10a2 2 0 002-2V5a1 1 0 100-2H3zm3 4a1 1 0 011-1h2a1 1 0 110 2H7a1 1 0 01-1-1zm0 4a1 1 0 011-1h6a1 1 0 110 2H7a1 1 0 01-1-1z"
+                      clip-rule="evenodd"
+                    />
+                  </svg>
+                  <span>SCRAPER_MONITOR</span>
+                </a>
+              }
               <div class="dropdown-divider"></div>
               <button (click)="onLogout()" type="button" class="dropdown-item logout-item">
                 <svg viewBox="0 0 20 20" fill="currentColor">
@@ -109,6 +126,9 @@
         <a [routerLink]="['/products']" (click)="toggleMenu()" class="mobile-item">[02] LISTINGS</a>
         <a [routerLink]="['/']" fragment="isp-plans" (click)="toggleMenu()" class="mobile-item">[03] ISP_FEED</a>
         <a [routerLink]="['/']" fragment="features" (click)="toggleMenu()" class="mobile-item">[04] MODULES</a>
+        @if (isAdmin()) {
+          <a [routerLink]="['/admin/scrapers']" (click)="toggleMenu()" class="mobile-item">[05] ADMIN</a>
+        }
       </nav>
       <div class="mobile-auth-section">
         @if (!isAuth()) {

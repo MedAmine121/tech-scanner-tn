@@ -4,6 +4,7 @@ import { LoginComponent } from './www/5_Modules/user/login-component/login-compo
 import { SignupComponent } from './www/5_Modules/user/signup-component/signup-component';
 import { LogoutComponent } from './www/5_Modules/user/logout-component/logout-component';
 import { guestGuard } from './www/7_Guards/guest.guard';
+import { adminGuard } from './www/7_Guards/admin.guard';
 
 export const routes: Routes = [
   {
@@ -35,6 +36,11 @@ export const routes: Routes = [
   {
     path: 'logout',
     component: LogoutComponent
+  },
+  {
+    path: 'admin/scrapers',
+    loadComponent: () => import('./www/5_Modules/admin/scraper-dashboard/scraper-dashboard.component').then(m => m.ScraperDashboardComponent),
+    canActivate: [adminGuard]
   },
   {
     path: '**',

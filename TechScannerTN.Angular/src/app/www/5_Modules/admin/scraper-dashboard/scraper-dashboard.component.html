@@ -1,0 +1,304 @@
+<div class="admin-shell">
+  <app-nav-bar />
+
+  <main class="admin-main">
+    <!-- Top Header -->
+    <section class="admin-header">
+      <div class="header-left">
+        <p class="eyebrow">ADMINISTRATION // REAL-TIME TELEMETRY</p>
+        <h1 class="page-title">SCRAPER_MONITOR</h1>
+        <p class="page-subtitle">
+          Live WebSocket stream (SignalR) tracking active retailer crawlers, category progress, and ingestion metrics.
+        </p>
+      </div>
+
+      <div class="header-actions">
+        <div
+          class="ws-pill"
+          [class.ws-connected]="bll.connectionState() === 'connected'"
+          [class.ws-pending]="bll.connectionState() === 'connecting' || bll.connectionState() === 'reconnecting'"
+          [class.ws-error]="bll.connectionState() === 'error'"
+          [attr.title]="bll.connectionError() || connectionLabel()"
+        >
+          <span class="ws-dot"></span>
+          <span>{{ connectionLabel() }}</span>
+        </div>
+
+        <button
+          type="button"
+          class="btn-run-session"
+          [disabled]="bll.triggering() || (bll.totalCount() > 0 && bll.activeCount() >= bll.totalCount())"
+          (click)="onRunAll()"
+        >
+          @if (bll.triggering()) {
+            STARTING...
+          } @else {
+            &#9654; RUN_SCRAPE_SESSION
+          }
+        </button>
+
+        <button type="button" class="btn-refresh" (click)="onRefresh()">
+          REFRESH_NOW
+        </button>
+      </div>
+    </section>
+
+    @if (bll.connectionError()) {
+      <div class="alert-banner alert-error">
+        <span>WS_DIAGNOSTIC // {{ bll.connectionError() }}</span>
+      </div>
+    }
+
+    <!-- KPI Summary Row -->
+    <section class="kpi-grid" aria-label="Scraper monitor summary">
+      <div class="kpi-card">
+        <span class="kpi-label">ACTIVE_TASKS</span>
+        <span class="kpi-value" [class.kpi-amber]="bll.activeCount() > 0">
+          {{ bll.activeCount() }} <span class="kpi-sub">/ {{ bll.totalCount() }}</span>
+        </span>
+        <span class="kpi-foot">Running concurrently</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">OVERALL_PROGRESS</span>
+        <span class="kpi-value">{{ bll.overallProgress() | number:'1.1-1' }}%</span>
+        <div class="progress-track mini">
+          <div class="progress-fill" [style.width.%]="bll.overallProgress()"></div>
+        </div>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">LIVE_INGESTED</span>
+        <span class="kpi-value kpi-green">{{ bll.totalIngested() | number }}</span>
+        <span class="kpi-foot">Current cycle listings</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">PRICE_CHANGES</span>
+        <span class="kpi-value kpi-amber">{{ bll.totalPriceChanges() | number }}</span>
+        <span class="kpi-foot">
+          @if (bll.serverTimeUtc()) {
+            Synced {{ bll.serverTimeUtc() | date:'HH:mm:ss' }}
+          } @else {
+            Awaiting sync
+          }
+        </span>
+      </div>
+    </section>
+
+    <!-- Live Retailer Tasks -->
+    <section class="panel-section">
+      <div class="section-heading">
+        <h2>[01] LIVE_SCRAPER_TASKS</h2>
+        <span class="section-meta">{{ bll.tasks().length }} REGISTERED</span>
+      </div>
+
+      @if (bll.tasks().length === 0) {
+        <div class="empty-state">
+          @if (bll.loadingInitial()) {
+            <p>SYNCING SCRAPER MONITOR SNAPSHOT...</p>
+          } @else {
+            <p>NO SCRAPER TASKS REGISTERED YET. TASKS APPEAR AUTOMATICALLY WHEN THE SCRAPER HOSTED SERVICE INITIALIZES.</p>
+          }
+        </div>
+      } @else {
+        <div class="tasks-grid">
+          @for (task of bll.tasks(); track task.retailerCode) {
+            <article class="task-card" [class.task-running]="task.isRunning">
+              <header class="task-head">
+                <div>
+                  <div class="task-code-row">
+                    <span class="task-code">{{ task.retailerCode }}</span>
+                    @if (task.sessionId) {
+                      <span class="session-tag">#{{ task.sessionId }}</span>
+                    }
+                  </div>
+                  <h3 class="task-name">{{ task.providerName }}</h3>
+                </div>
+
+                <span class="status-badge" [ngClass]="statusClass(task.status)">
+                  @if (task.isRunning) {
+                    <span class="status-dot"></span>
+                  }
+                  {{ task.status }}
+                </span>
+              </header>
+
+              <!-- Progress Bar -->
+              <div class="task-progress-block">
+                <div class="progress-meta">
+                  <span>PROGRESS</span>
+                  <span class="progress-pct">{{ task.progressPercentage | number:'1.1-1' }}%</span>
+                </div>
+                <div class="progress-track">
+                  <div
+                    class="progress-fill"
+                    [class.fill-active]="task.isRunning"
+                    [class.fill-error]="task.status === 'Failed'"
+                    [class.fill-warn]="task.status === 'CompletedWithErrors' || task.status === 'Cancelled'"
+                    [style.width.%]="task.progressPercentage"
+                  ></div>
+                </div>
+                <div class="progress-foot">
+                  <span>
+                    {{ task.categoriesCompleted }} / {{ task.totalCategoriesToCrawl }} leaf categories
+                    @if (task.categoriesFailed > 0) {
+                      <span class="txt-red">({{ task.categoriesFailed }} failed)</span>
+                    }
+                  </span>
+                  <span>{{ formatDuration(task.elapsedSeconds) }}</span>
+                </div>
+              </div>
+
+              <!-- Metrics Grid -->
+              <div class="task-metrics">
+                <div class="metric-cell">
+                  <span class="metric-k">PAGES</span>
+                  <span class="metric-v">
+                    {{ task.pagesFetched | number }}
+                    @if (task.emptyProductPages > 0) {
+                      <span class="metric-warn" title="Non-empty pages with 0 parsed cards">
+                        !{{ task.emptyProductPages }}
+                      </span>
+                    }
+                  </span>
+                </div>
+                <div class="metric-cell">
+                  <span class="metric-k">DISCOVERED</span>
+                  <span class="metric-v">{{ task.itemsDiscovered | number }}</span>
+                </div>
+                <div class="metric-cell">
+                  <span class="metric-k">INGESTED</span>
+                  <span class="metric-v txt-green">{{ task.itemsIngested | number }}</span>
+                </div>
+                <div class="metric-cell">
+                  <span class="metric-k">NEW / UPD / Δ</span>
+                  <span class="metric-v">
+                    {{ task.itemsNew }}/{{ task.itemsUpdated }}/<span class="txt-amber">{{ task.priceChanges }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- Active Categories -->
+              @if (task.currentCategories.length > 0) {
+                <div class="active-cats">
+                  <span class="active-cats-label">ACTIVE ({{ task.activeCategoriesCount }}):</span>
+                  <div class="chip-row">
+                    @for (cat of task.currentCategories; track cat) {
+                      <span class="cat-chip">{{ cat }}</span>
+                    }
+                  </div>
+                </div>
+              }
+
+              <!-- Status / Error -->
+              @if (task.lastError) {
+                <div class="task-error">{{ task.lastError }}</div>
+              } @else if (task.statusMessage) {
+                <div class="task-msg">{{ task.statusMessage }}</div>
+              }
+
+              <footer class="task-foot">
+                <span>
+                  @if (task.startedAtUtc) {
+                    Started {{ task.startedAtUtc | date:'HH:mm:ss' }}
+                  } @else {
+                    Never started
+                  }
+                </span>
+                <div class="task-foot-right">
+                  <span>Updated {{ task.lastUpdatedUtc | date:'HH:mm:ss' }}</span>
+                  <button
+                    type="button"
+                    class="btn-run-mini"
+                    [disabled]="task.isRunning || bll.triggering() || bll.triggeringRetailer() === task.retailerCode"
+                    (click)="onRunRetailer(task.retailerCode)"
+                  >
+                    {{ task.isRunning ? 'RUNNING' : (bll.triggeringRetailer() === task.retailerCode ? '...' : 'RUN') }}
+                  </button>
+                </div>
+              </footer>
+            </article>
+          }
+        </div>
+      }
+    </section>
+
+    <!-- Lower Split: Activity Stream + Recent Sessions -->
+    <section class="split-grid">
+      <div class="panel-box">
+        <div class="section-heading">
+          <h2>[02] LIVE_ACTIVITY_STREAM</h2>
+          <span class="section-meta">{{ bll.events().length }} EVENTS</span>
+        </div>
+
+        @if (bll.events().length === 0) {
+          <div class="empty-state compact">
+            <p>No scraper events emitted yet.</p>
+          </div>
+        } @else {
+          <div class="event-log">
+            @for (ev of bll.events(); track ev.sequence) {
+              <div class="event-row">
+                <span class="event-time">{{ ev.timestampUtc | date:'HH:mm:ss' }}</span>
+                <span class="event-retailer">{{ ev.retailerCode }}</span>
+                <span class="event-level" [ngClass]="eventLevelClass(ev.level)">{{ ev.level }}</span>
+                <span class="event-msg">{{ ev.message }}</span>
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="panel-box">
+        <div class="section-heading">
+          <h2>[03] SESSION_HISTORY</h2>
+          <span class="section-meta">{{ bll.recentSessions().length }} RUNS</span>
+        </div>
+
+        @if (bll.sessionsError()) {
+          <div class="alert-banner alert-error">{{ bll.sessionsError() }}</div>
+        } @else if (bll.recentSessions().length === 0) {
+          <div class="empty-state compact">
+            <p>{{ bll.loadingSessions() ? 'Loading session history...' : 'No recorded scrape sessions yet.' }}</p>
+          </div>
+        } @else {
+          <div class="table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>RETAILER</th>
+                  <th>STATUS</th>
+                  <th>STARTED</th>
+                  <th>DUR</th>
+                  <th>SCRAPED</th>
+                  <th>NEW</th>
+                  <th>PRICE Δ</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (s of bll.recentSessions(); track s.id) {
+                  <tr [attr.title]="s.errorMessage || ''">
+                    <td class="cell-code">{{ s.retailerCode }}</td>
+                    <td>
+                      <span class="status-badge compact" [ngClass]="statusClass(s.status)">
+                        {{ s.status }}
+                      </span>
+                    </td>
+                    <td>{{ s.startedAt | date:'MM/dd HH:mm' }}</td>
+                    <td>{{ formatDuration(s.durationSeconds) }}</td>
+                    <td>{{ s.itemsScraped | number }}</td>
+                    <td class="txt-green">{{ s.newItemsCount | number }}</td>
+                    <td class="txt-amber">{{ s.priceChangesCount | number }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+    </section>
+  </main>
+
+  <app-footer />
+</div>
