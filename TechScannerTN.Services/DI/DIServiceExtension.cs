@@ -19,7 +19,9 @@ public static class DIServiceExtension
     public static IServiceCollection AddServices(this IServiceCollection services)
     {
         services.AddSingleton<ICacheService, RedisCacheService>();
+        services.AddSingleton<IScraperTaskMonitor, ScraperTaskMonitor>();
         services.AddScoped<IUserService, UserService>();
+        services.AddScoped<IAdminSeeder, AdminSeeder>();
         services.AddScoped<IProductIngestionService, ProductIngestionService>();
         services.AddScoped<IProductCatalogService, ProductCatalogService>();
         return services;

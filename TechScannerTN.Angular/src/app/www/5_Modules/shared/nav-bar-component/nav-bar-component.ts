@@ -19,6 +19,7 @@ export class NavBarComponent extends BaseComponent implements OnInit {
   readonly showUserDropdown = signal<boolean>(false);
 
   readonly isAuth = computed<boolean>(() => this.userService.isAuthenticated());
+  readonly isAdmin = computed<boolean>(() => this.userService.user()?.role === 1);
   readonly currentUser = computed(() => this.userService.user());
   readonly userDisplayName = computed<string>(() => this.userService.userDisplayName());
   readonly userInitials = computed<string>(() => this.userService.userInitials());

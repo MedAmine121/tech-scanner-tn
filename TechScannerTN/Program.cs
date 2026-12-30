@@ -2,10 +2,12 @@ using Hi_Trade.BLL.DI;
 using Hi_Trade.DAL;
 using Hi_Trade.DAL.DI;
 using Hi_Trade.Endpoints;
+using Hi_Trade.Hubs;
 using Hi_Trade.Models.Common;
 using Hi_Trade.Models.Validators;
 using Hi_Trade.Services;
 using Hi_Trade.Services.DI;
+using Hi_Trade.Services.Interfaces;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -18,6 +20,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddControllers();
+builder.Services.AddSignalR();
 
 // Add DbContext with SQL Server
 builder.Services.AddDbContext<TechScannerContext>(options =>
@@ -55,6 +58,7 @@ builder.Services.AddCors(options =>
 
 // Configure JWT Options & Authentication
 builder.Services.Configure<JWTOptions>(builder.Configuration.GetSection("JWTOptions"));
+builder.Services.Configure<AdminSeedOptions>(builder.Configuration.GetSection(AdminSeedOptions.SectionName));
 var jwtSecret = builder.Configuration["JWTOptions:Secret"] ?? "TechScannerTN_SuperSecretKey_2026_SecureAuthentication_DevKey_AtLeast32BytesLong";
 var jwtIssuer = builder.Configuration["JWTOptions:Issuer"] ?? "TechScannerTN";
 var jwtAudience = builder.Configuration["JWTOptions:Audience"] ?? "TechScannerTN.Client";
@@ -72,6 +76,21 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidAudience = jwtAudience,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret))
         };
+
+        // Allow SignalR WebSocket connections to authenticate via access_token query parameter
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                var path = context.HttpContext.Request.Path;
+                if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
     });
 
 builder.Services.AddAuthorization();
@@ -86,8 +105,11 @@ builder.Services
 // Scrapers
 builder.Services.AddScraperClients(builder.Configuration);
 
-// Register hosted service for web scraping
-builder.Services.AddHostedService<WebScraperHostedService>();
+// Register hosted service for web scraping and live SignalR monitor broadcasts
+builder.Services.AddSingleton<WebScraperHostedService>();
+builder.Services.AddSingleton<IScraperTrigger>(sp => sp.GetRequiredService<WebScraperHostedService>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<WebScraperHostedService>());
+builder.Services.AddHostedService<ScraperMonitorBroadcaster>();
 
 // Serilog
 Log.Logger = new LoggerConfiguration()
@@ -127,11 +149,14 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-// Ensure database is migrated
+// Ensure database is migrated and admin user is seeded
 using (var scope = app.Services.CreateScope())
 {
     var context = scope.ServiceProvider.GetRequiredService<TechScannerContext>();
     context.Database.Migrate();
+
+    var adminSeeder = scope.ServiceProvider.GetRequiredService<IAdminSeeder>();
+    await adminSeeder.SeedAdminAsync();
 }
 
 // Configure HTTP request pipeline
@@ -150,6 +175,7 @@ app.UseAuthorization();
 
 app.MapControllers();
 app.MapInternetProviderEndpoints();
+app.MapHub<ScraperMonitorHub>(ScraperMonitorHub.HubPath);
 
 app.Run();
 

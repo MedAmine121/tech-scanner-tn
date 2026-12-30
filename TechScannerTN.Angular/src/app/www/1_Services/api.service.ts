@@ -50,4 +50,18 @@ export class ApiService {
     const headers = isAnonymous ? new HttpHeaders({ 'Content-Type': 'application/json' }) : this.getAuthHeaders();
     return this.http.post<BaseResult<T>>(`${this.apiUrl}/${endpoint}`, body, { headers });
   }
+
+  PostRaw$<T>(endpoint: string, body: any = null, params?: Record<string, any>): Observable<T> {
+    const headers = this.getAuthHeaders();
+    let httpParams = new HttpParams();
+    if (params) {
+      Object.keys(params).forEach(key => {
+        const val = params[key];
+        if (val !== undefined && val !== null && val !== '') {
+          httpParams = httpParams.set(key, String(val));
+        }
+      });
+    }
+    return this.http.post<T>(`${this.apiUrl}/${endpoint}`, body, { headers, params: httpParams });
+  }
 }
